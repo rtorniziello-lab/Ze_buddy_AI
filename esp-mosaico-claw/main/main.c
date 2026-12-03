@@ -175,12 +175,14 @@ static void voice_capture_task(void *arg)
     size_t prebuf_filled = 0;
 
     uint8_t buf[1024];
+    uint8_t send_buf[4096];
+    size_t send_len = 0;
     int64_t start_us = esp_timer_get_time();
     int64_t speech_start_us = 0;
     int64_t last_voice_us = start_us;
     bool speech_started = !opts.continuous_wait && !opts.wake_check;
     bool audio_started = false;
-    uint32_t noise_floor = 180;
+    uint32_t noise_floor = 200;
 
     if (speech_started) {
         audio_started = true;
@@ -203,7 +205,7 @@ static void voice_capture_task(void *arg)
         }
         uint32_t rms = calc_pcm_rms((const int16_t *)buf, n / 2);
         uint32_t thresh = (noise_floor * 5U) / 2U;
-        if (thresh < 450U) thresh = 450U;
+        if (thresh < 550U) thresh = 550U;
 
         if (!speech_started) {
             noise_floor = (noise_floor * 7U + rms) / 8U;
@@ -227,7 +229,12 @@ static void voice_capture_task(void *arg)
                     for (size_t i = 0; i < prebuf_filled; i++) {
                         size_t slot = (start_slot + i) % PREBUF_SLOTS;
                         if (prebuf_lens[slot] > 0) {
-                            vps_bridge_send_audio_chunk(prebuf + slot * 1024, prebuf_lens[slot]);
+                            if (send_len + prebuf_lens[slot] > sizeof(send_buf)) {
+                                vps_bridge_send_audio_chunk(send_buf, send_len);
+                                send_len = 0;
+                            }
+                            memcpy(send_buf + send_len, prebuf + slot * 1024, prebuf_lens[slot]);
+                            send_len += prebuf_lens[slot];
                         }
                     }
                 }
@@ -237,7 +244,12 @@ static void voice_capture_task(void *arg)
                 speech_start_us = now_us;
                 last_voice_us = now_us;
             }
-            vps_bridge_send_audio_chunk(buf, n);
+            if (send_len + n > sizeof(send_buf)) {
+                vps_bridge_send_audio_chunk(send_buf, send_len);
+                send_len = 0;
+            }
+            memcpy(send_buf + send_len, buf, n);
+            send_len += n;
             if (rms > thresh) {
                 last_voice_us = now_us;
             } else if ((now_us - last_voice_us) > 650000LL && (now_us - speech_start_us) > 500000LL) {
@@ -245,6 +257,10 @@ static void voice_capture_task(void *arg)
                 break;
             }
         }
+    }
+
+    if (audio_started && send_len > 0) {
+        vps_bridge_send_audio_chunk(send_buf, send_len);
     }
 
     free(prebuf);
@@ -318,16 +334,17 @@ static void wake_monitor_task(void *arg)
             continue;
         }
         uint32_t rms = calc_pcm_rms((const int16_t *)buf, n / 2);
-        uint32_t thresh = (noise_floor * 5U) / 2U;
-        if (thresh < 500U) thresh = 500U;
+        uint32_t thresh = (noise_floor * 3U);
+        if (thresh < 850U) thresh = 850U;
 
         if (rms > thresh) {
             consecutive_hits++;
-            if (consecutive_hits >= 3) {
+            if (consecutive_hits >= 4) {
                 audio_capture_close_subscriber(sub);
                 sub = NULL;
                 consecutive_hits = 0;
                 start_voice_capture(false, true);
+                vTaskDelay(pdMS_TO_TICKS(600));
             }
         } else {
             consecutive_hits = 0;
@@ -523,6 +540,7 @@ static void main_on_eyes_tap(void *user_ctx)
     if (s_voice_capturing) {
         s_voice_capturing = false;
     } else {
+        s_waiting_reply = false;
         start_voice_capture(false, false);
     }
 }

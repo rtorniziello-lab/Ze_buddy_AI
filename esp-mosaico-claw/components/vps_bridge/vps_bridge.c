@@ -274,6 +274,12 @@ static void handle_text_message(const char *data, size_t len)
         if (s_ctx.callbacks.on_wake_ignored) {
             s_ctx.callbacks.on_wake_ignored(s_ctx.callbacks.user_ctx);
         }
+    } else if (strcmp(type, "error") == 0) {
+        const cJSON *err_msg = cJSON_GetObjectItem(root, "message");
+        ESP_LOGW(TAG, "Erro da VPS: %s", cJSON_IsString(err_msg) ? err_msg->valuestring : "desconhecido");
+        if (s_ctx.callbacks.on_wake_ignored) {
+            s_ctx.callbacks.on_wake_ignored(s_ctx.callbacks.user_ctx);
+        }
     } else if (strcmp(type, "tts_start") == 0) {
         s_ctx.tts_streaming = true;
         if (s_ctx.callbacks.on_tts_pcm) {

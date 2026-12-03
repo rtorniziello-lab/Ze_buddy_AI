@@ -254,8 +254,7 @@ class DeviceHub:
                     json.dumps({"type": "stt_result", "text": transcript}, ensure_ascii=False)
                 )
                 if not transcript:
-                    if wake_check:
-                        await dev.websocket.send_text(json.dumps({"type": "wake_ignored"}))
+                    await dev.websocket.send_text(json.dumps({"type": "wake_ignored"}))
                     return
                 self._db.add_message(dev.device_id, "user", transcript, source="voice")
 

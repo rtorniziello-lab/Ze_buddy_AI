@@ -37,23 +37,47 @@ def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 16000, channels: int = 1) 
     return header + pcm_bytes
 
 
+_local_whisper_model = None
+
+
+def _transcribe_local_sync(wav_bytes: bytes, language: str) -> str:
+    global _local_whisper_model
+    from faster_whisper import WhisperModel
+    if _local_whisper_model is None:
+        _local_whisper_model = WhisperModel("tiny", device="cpu", compute_type="int8")
+    segments, _ = _local_whisper_model.transcribe(
+        io.BytesIO(wav_bytes),
+        language=language,
+        vad_filter=True,
+        beam_size=1,
+    )
+    return " ".join(seg.text.strip() for seg in segments).strip()
+
+
 async def transcribe_audio(
     settings: ServerSettings,
     pcm_bytes: bytes,
     sample_rate: int = 16000,
     language: str = "pt",
 ) -> str:
-    """Envia áudio PCM para o endpoint /audio/transcriptions (Whisper/OpenAI)."""
+    """Envia áudio PCM para /audio/transcriptions ou usa faster-whisper local como fallback."""
     wav_bytes = pcm16_to_wav(pcm_bytes, sample_rate=sample_rate)
-    url = f"{settings.stt_base_url.rstrip('/')}/audio/transcriptions"
-    headers = {"Authorization": f"Bearer {settings.stt_api_key}"}
-    files = {"file": ("audio.wav", io.BytesIO(wav_bytes), "audio/wav")}
-    data = {"model": settings.stt_model, "language": language}
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(url, headers=headers, files=files, data=data)
-        resp.raise_for_status()
-        payload = resp.json()
-        return str(payload.get("text", "")).strip()
+    if settings.stt_api_key and "ollama" not in settings.stt_base_url.lower():
+        try:
+            url = f"{settings.stt_base_url.rstrip('/')}/audio/transcriptions"
+            headers = {"Authorization": f"Bearer {settings.stt_api_key}"}
+            files = {"file": ("audio.wav", io.BytesIO(wav_bytes), "audio/wav")}
+            data = {"model": settings.stt_model, "language": language}
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(url, headers=headers, files=files, data=data)
+                resp.raise_for_status()
+                payload = resp.json()
+                text = str(payload.get("text", "")).strip()
+                if text:
+                    return text
+        except Exception:
+            pass
+    return await asyncio.to_thread(_transcribe_local_sync, wav_bytes, language)
 
 
 async def synthesize_speech_edge(text: str, voice: str = "pt-BR-AntonioNeural", pcm_16k: bool = False) -> bytes:

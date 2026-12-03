@@ -212,9 +212,12 @@ esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
     lv_obj_align(s_ui.status_label, LV_ALIGN_BOTTOM_MID, 0, -68);
 
     s_ui.sub_label = lv_label_create(s_ui.screen);
+    lv_label_set_long_mode(s_ui.sub_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_ui.sub_label, 420);
+    lv_obj_set_style_text_align(s_ui.sub_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(s_ui.sub_label, s_ui.subtitle[0] ? s_ui.subtitle : "Conectando à VPS...");
     lv_obj_set_style_text_color(s_ui.sub_label, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(s_ui.sub_label, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_align(s_ui.sub_label, LV_ALIGN_BOTTOM_MID, 0, -28);
 
     s_ui.active = true;
     apply_eye_visuals(false);

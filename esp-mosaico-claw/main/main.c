@@ -1316,18 +1316,27 @@ void app_main(void)
     };
     ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_init(&vps_cbs));
 
+    const ze_buddy_ui_callbacks_t eyes_cbs = {
+        .on_tap = main_on_eyes_tap,
+        .on_long_press_10s = main_on_eyes_long_press_10s,
+    };
+    ESP_ERROR_CHECK_WITHOUT_ABORT(ze_buddy_ui_start(&eyes_cbs));
+
     const bool has_wifi = (s_config->wifi_ssid[0] != '\0');
     const bool has_vps = (s_config->vps_ws_url[0] != '\0');
     if (has_wifi && has_vps) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Conectando à VPS...");
         ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_start(s_config));
-        const ze_buddy_ui_callbacks_t eyes_cbs = {
-            .on_tap = main_on_eyes_tap,
-            .on_long_press_10s = main_on_eyes_long_press_10s,
-        };
-        ESP_ERROR_CHECK_WITHOUT_ABORT(ze_buddy_ui_start(&eyes_cbs));
     } else {
-        ESP_LOGI(TAG, "Wi-Fi ou VPS não configurados — abrindo setup_center");
-        (void)mosaic_ui_open_app("setup_center");
+        wifi_manager_status_t wstatus = {0};
+        wifi_manager_get_status(&wstatus);
+        char setup_msg[96];
+        snprintf(setup_msg, sizeof(setup_msg),
+                 "Wi-Fi: %s\nAcesse http://%s/vps",
+                 wstatus.ap_ssid[0] ? wstatus.ap_ssid : "ESP-Mosaico",
+                 wstatus.ap_ip[0] ? wstatus.ap_ip : "192.168.4.1");
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, setup_msg);
+        ESP_LOGI(TAG, "Aguardando config Wi-Fi/VPS: %s", setup_msg);
     }
 
 #if APP_ENABLE_MEM_LOG

@@ -1,0 +1,6 @@
+[submodule "third-party/esp-claw"]
+	path = third-party/esp-claw
+	url = https://github.com/espressif/esp-claw.git
+[submodule "third-party/esp-mosaico-utils"]
+	path = third-party/esp-mosaico-utils
+	url = https://github.com/esp-mosaico/esp-mosaico-utils.git

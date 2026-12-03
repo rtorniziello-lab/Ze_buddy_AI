@@ -1,0 +1,23 @@
+# Build & ESP-IDF artifacts
+esp-mosaico-claw/build/
+esp-mosaico-claw/managed_components/
+esp-mosaico-claw/dependencies.lock
+esp-mosaico-claw/sdkconfig
+esp-mosaico-claw/sdkconfig.old
+
+# Firmware binaries
+*.bin
+*.elf
+*.map
+
+# VPS server secrets & runtime data
+vps-server/.env
+vps-server/data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / IDE
+.DS_Store
+Thumbs.db

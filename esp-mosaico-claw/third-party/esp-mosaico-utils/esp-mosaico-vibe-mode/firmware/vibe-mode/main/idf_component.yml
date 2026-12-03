@@ -1,0 +1,17 @@
+dependencies:
+  idf: ">=6.2"
+  esp_iris:
+    version: "*"
+    override_path: ../../../../ESP-Iris/components/esp_iris
+  esp-mosaico-bsp:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp
+    path: components/esp-mosaico-bsp
+    version: 05e067de0613a0aa3fe2af42e75616804decbf4b
+  espressif/mdns:
+    version: "1.12.0"
+  espressif/cjson:
+    version: "^1.7.19"
+  joltwallet/littlefs:
+    version: "^1.23.0"
+  # Preserve the validated presenter while restructuring the component graph.
+  espressif/esp_display_present: "==1.1.1"

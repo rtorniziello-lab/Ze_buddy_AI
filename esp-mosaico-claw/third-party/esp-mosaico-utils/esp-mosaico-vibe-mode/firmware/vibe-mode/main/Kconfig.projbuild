@@ -1,0 +1,172 @@
+menu "Iris Factory Recovery"
+
+config FACTORY_RECOVERY_FIRMWARE
+    bool
+    default y
+    select MBEDTLS_CERTIFICATE_BUNDLE
+    select ESP_IRIS_OTA
+    help
+        Identify this project as the retained Recovery firmware and enable the
+        Recovery-only ESP-Iris OTA writer.
+
+config IRIS_FACTORY_WIFI_MAX_NETWORKS
+    int "Maximum Wi-Fi scan results shown"
+    range 4 16
+    default 16
+
+config IRIS_FACTORY_WIFI_CONNECT_TIMEOUT_MS
+    int "Wi-Fi connection timeout (milliseconds)"
+    range 5000 60000
+    default 15000
+
+config IRIS_FACTORY_MDNS_PREFIX
+    string "mDNS hostname prefix"
+    default "mosaico"
+
+config IRIS_FACTORY_SYSTEM_UPDATE_BACKEND
+    bool "Register the unsigned full-system update Flash backend"
+    default y
+    depends on ESP_IRIS_SYSTEM_UPDATE && !SECURE_FLASH_ENC_ENABLED
+    help
+        Accept unsigned manifests and allow recovery to update ota_0, the
+        bootloader, the partition table, or its own factory image.
+        Transport/session access control, manifest/component SHA-256, image
+        validation and protected-partition policy still apply, but there is no
+        release-key authentication.
+
+        System-update v1 requires the current and target partition tables to
+        contain the exact otadata, phy_init, sysmeta, factory Recovery and
+        coredump contracts. Other partitions may change. Application and data
+        images are written through descriptors derived from the validated
+        target partition table before that table is committed last.
+
+        A factory self-update is an isolated Recovery-only transaction. The
+        partition table is not a component; its SHA-256 is an explicit source
+        layout precondition, and the factory image must cover the complete
+        fixed slot. It requires XIP from PSRAM and accepts a power-loss window
+        recoverable only through ROM download mode.
+
+        This first product backend intentionally rejects flash-encrypted
+        builds. System Inventory remains available without a writer.
+
+config IRIS_FACTORY_BRIDGE_SERVER_URL
+    string "Bridge HTTPS Origin (no trailing slash)"
+    default ""
+    help
+        Empty disables registration. Set the deployed certificate-verified
+        HTTPS Origin in the consuming workspace's build configuration.
+
+config IRIS_FACTORY_BRIDGE_BOARD_ID
+    string "Bridge board compatibility identifier"
+    default ""
+    help
+        Required before entering Bridge download mode. Factory update
+        manifests must match this board identifier.
+
+config IRIS_FACTORY_IDEAS_SERVER_URL
+    string "Ideas HTTPS origin (no trailing slash)"
+    default "https://mosaico.ai"
+    help
+        Direct manifest and content-addressed file service. Empty disables
+        Ideas downloads. System language is selected locally and persisted.
+
+config IRIS_FACTORY_IDEAS_CA_FILE
+    string "Optional Ideas CA certificate PEM file"
+    default ""
+    help
+        Build-time path to a trusted private CA for a development/deployment
+        server. Empty uses the public certificate bundle. TLS verification
+        and hostname checking always remain enabled.
+
+config IRIS_FACTORY_BRIDGE_SYSTEM_UPDATE
+    bool "Enable Bridge full system-update bundles"
+    default y
+    depends on IRIS_FACTORY_SYSTEM_UPDATE_BACKEND
+    help
+        Advertise the system_update capability and accept validated .irisfw
+        transactions from the configured HTTPS Bridge service. This is local
+        product policy; incoming manifests cannot enable the capability.
+        Legacy application/data/layout and Recovery self-update modes are
+        unaffected. Validate the complete product on hardware before enabling.
+
+config IRIS_FACTORY_BRIDGE_BOOTLOADER_UPDATE
+    bool "Allow Bridge bootloader replacement"
+    default y
+    depends on IRIS_FACTORY_BRIDGE_SYSTEM_UPDATE
+    help
+        Advertise bootloader_update and allow the Bridge source to stage a
+        bootloader and matching partition table in the shared writer backend.
+        Commit writes the bootloader first and partition table last, with
+        readback verification. Power loss can require ROM recovery. Remote
+        manifests cannot change this local permission.
+
+config IRIS_FACTORY_NAND_SYSTEM_UPDATE
+    bool "Enable recovery NAND LittleFS system-update source"
+    default n
+    depends on IRIS_FACTORY_SYSTEM_UPDATE_BACKEND
+    select NAND_FLASH_ENABLE_BDL
+    help
+        Register RPC 0x1201/2. Its payload is an absolute manifest path below
+        /nand. Recovery mounts the board SPI NAND LittleFS read-write, exposes
+        the complete /nand tree as the writable ESP-Iris volume "nand", and
+        reads the manifest plus every root-level component from its directory.
+        Mount failures never format the NAND and do not prevent Recovery USB
+        maintenance from starting.
+        The Recovery UI scans /nand/system-update/manifest.json and one level
+        of release subdirectories so an operator can select a bundle locally.
+
+config IRIS_FACTORY_NAND_READ_CACHE_KIB
+    int "NAND logical page read cache in PSRAM (KiB, 0 disables)"
+    range 0 128
+    default 64
+    depends on IRIS_FACTORY_NAND_SYSTEM_UPDATE
+    help
+        Read-only LRU between LittleFS and Dhara. Writes, erase, ioctl and sync
+        invalidate it before forwarding. Allocation failure uses uncached IO.
+        Changes RAM usage only; NAND geometry and disk format stay unchanged.
+
+config IRIS_FACTORY_NAND_POLL_SHORT
+    bool "Poll short NAND page-load and READY SPI transactions"
+    default y
+    depends on IRIS_FACTORY_NAND_SYSTEM_UPDATE
+    help
+        Only the NAND SPI handle's page-load command and one-byte READY query
+        use polling. Data reads keep interrupt/DMA scheduling; the driver's
+        BUSY timeout, ECC checks, programming and erase behavior are preserved.
+
+config IRIS_FACTORY_NAND_SYSTEM_UPDATE_TASK_STACK
+    int "NAND system-update task stack size"
+    range 6144 16384
+    default 8192
+    depends on IRIS_FACTORY_NAND_SYSTEM_UPDATE
+
+config IRIS_FACTORY_NAND_SYSTEM_UPDATE_AUTO_START
+    bool "Automatically apply the configured NAND bundle in Recovery"
+    default n
+    depends on IRIS_FACTORY_NAND_SYSTEM_UPDATE
+
+config IRIS_FACTORY_NAND_SYSTEM_UPDATE_MANIFEST_PATH
+    string "Automatic NAND system-update manifest path"
+    default "/nand/system-update/manifest.json"
+    depends on IRIS_FACTORY_NAND_SYSTEM_UPDATE_AUTO_START
+    help
+        Absolute LittleFS path below /nand. Component file names in the
+        manifest are resolved relative to this file. Leave empty to disable
+        auto-start.
+
+config IRIS_FACTORY_UPDATE_MANIFEST_URL
+    string "Vibe Mode release manifest HTTPS URL"
+    default "https://mosaico-vibe-rec-ver.esp-claw.com/esp-mosaico-vibe-mode-stable.json"
+    help
+        Check this manifest asynchronously when Wi-Fi obtains an IP address.
+        Empty disables checking. Uses the Settings schema_version=1 JSON format.
+        Newer releases are announced; installation requires explicit UI confirmation.
+
+config IRIS_FACTORY_UPDATE_PRODUCT
+    string "Vibe Mode release manifest product"
+    default "esp-mosaico-vibe-mode"
+    help
+        Required product identity in the release manifest. Keep this separate
+        from the normal application feed to avoid unrelated update notices.
+
+endmenu

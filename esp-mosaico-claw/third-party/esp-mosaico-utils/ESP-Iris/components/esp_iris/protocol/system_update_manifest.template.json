@@ -1,0 +1,34 @@
+{
+  "schema": "esp-iris-system-update/0.2",
+  "release": "1.0.0",
+  "minimum_recovery_version": "1.0.0",
+  "signature": {
+    "algorithm": "ecdsa-p256-sha256",
+    "key_id": "product-release-1"
+  },
+  "target": {
+    "chip_id": 32,
+    "flash_size": 16777216
+  },
+  "target_layout_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "components": [
+    {
+      "id": 1,
+      "kind": "partition_table",
+      "target_offset": 32768,
+      "file": "partition-table.bin"
+    },
+    {
+      "id": 2,
+      "kind": "bootloader",
+      "target_offset": 8192,
+      "file": "bootloader.bin"
+    },
+    {
+      "id": 3,
+      "kind": "application",
+      "target_offset": 1703936,
+      "file": "ota_0.bin"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+# Host-only package validation, display generation and local integration server.
+-r ../shared/ideas/requirements.txt
+jsonschema>=4.23,<5
+markdown-it-py>=3,<5
+# Iris host dependencies are bootstrapped by mosaico.py; text shaping also needs libraqm.
+# Only needed when regenerating the embedded system font/catalog.
+fonttools>=4.50,<5

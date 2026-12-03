@@ -1,0 +1,13 @@
+version: "0.1.0"
+description: Default Mosaico camera service for ESP-Mosaico Claw
+dependencies:
+  mosaico_module_camera:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: bf64ec0
+    path: components/mosaico_module_camera
+    public: true
+  mosaico_module_mgr:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: bf64ec0
+    path: components/mosaico_module_mgr
+    public: true

@@ -1,0 +1,37 @@
+{
+  "schema": "esp-iris-resource-budgets/v1",
+  "source_lines": {
+    "components/esp_iris/src/esp_iris.c": 1300,
+    "components/esp_iris/src/esp_iris_services.c": 2050,
+    "components/esp_iris/src/esp_iris_files.c": 1750,
+    "components/esp_iris/src/esp_iris_file_paths.inc": 400,
+    "components/esp_iris/tools/iris_gateway/gateway.py": 2050,
+    "components/esp_iris/tools/iris_gateway/session.py": 1300,
+    "components/esp_iris/tools/iris_gateway/files.py": 550,
+    "components/esp_iris/tools/iris_gateway/file_routes.py": 400,
+    "components/esp_iris/tools/frontend/src/Files.tsx": 300,
+    "components/esp_iris/tools/frontend/src/Workspace.tsx": 1550,
+    "components/esp_iris/src/esp_iris_executor.inc": 450,
+    "components/esp_iris/tools/iris_gateway/compatibility.py": 100,
+    "components/esp_iris/tools/iris_gateway/reconciliation.py": 1500,
+    "components/esp_iris/tools/iris_gateway/operation_identity.py": 50,
+    "components/esp_iris/src/esp_iris_ota_service.inc": 400,
+    "components/esp_iris/src/esp_iris_executor_dispatch.inc": 200,
+    "components/esp_iris/tools/iris_gateway/device_info.py": 100,
+    "components/esp_iris/src/esp_iris_media_control.inc": 260,
+    "components/esp_iris/src/esp_iris_executor_ota.inc": 70,
+    "components/esp_iris/tools/iris_gateway/ota_validation.py": 80,
+    "components/esp_iris/src/esp_iris_control_frames.inc": 500,
+    "components/esp_iris/src/esp_iris_snapshot_control.inc": 200,
+    "components/esp_iris/tools/iris_gateway/ota_transport.py": 300
+  },
+  "artifacts_bytes": {
+    "build-ci-services-usb/esp_iris_services_usb_test.bin": 471859,
+    "build-ci-coredump/esp_iris_coredump_test.bin": 1258291,
+    "build-ci-system-inventory/esp_iris_system_inventory_test.bin": 1048576,
+    "build-ci-system-update/esp_iris_system_update_test.bin": 1048576
+  },
+  "directory_bytes": {
+    "components/esp_iris/tools/frontend/dist": 409600
+  }
+}

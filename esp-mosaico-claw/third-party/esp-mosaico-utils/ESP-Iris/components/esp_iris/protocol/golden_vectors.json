@@ -1,0 +1,195 @@
+{
+  "schema_version": 1,
+  "protocol_version": 2,
+  "vectors": [
+    {
+      "name": "hello_ack_control_binding",
+      "frame": {
+        "channel": 0,
+        "type": 2,
+        "flags": 1,
+        "session_id": 16909060,
+        "request_id": 0,
+        "stream_id": 0,
+        "sequence": 7
+      },
+      "payload_hex": "000102030405060708090a0b0c0d0e0f10",
+      "wire_hex": "074952495302200302010101050403020101010101010101020701010211010101150102030405060708090a0b0c0d0e0f10cf79811d00",
+      "console_line": "iris @B0lSSVMCIAMCAQEBBQQDAgEBAQEBAQEBAgcBAQIRAQEBFQECAwQFBgcICQoLDA0ODxDPeYEdAA==\r\n"
+    },
+    {
+      "name": "hello_ota_project_match_capability",
+      "frame": {
+        "channel": 0,
+        "type": 1,
+        "flags": 8,
+        "session_id": 16909060,
+        "request_id": 0,
+        "stream_id": 0,
+        "sequence": 1
+      },
+      "payload_hex": "05080000400000000000001701000019010001",
+      "wire_hex": "07495249530220030108010105040302010101010101010102010101021301010305080102400101010101031701010319010601d42eeab700",
+      "console_line": "@iris/0.2 B0lSSVMCIAMBCAEBBQQDAgEBAQEBAQEBAgEBAQITAQEDBQgBAkABAQEBAQMXAQEDGQEGAdQu6rcA\r\n"
+    },
+    {
+      "name": "ping_ascii",
+      "frame": {
+        "channel": 0,
+        "type": 3,
+        "flags": 0,
+        "session_id": 287454020,
+        "request_id": 1432778632,
+        "stream_id": 0,
+        "sequence": 1
+      },
+      "payload_hex": "69726973",
+      "wire_hex": "074952495302200203010101094433221188776655010101020101010204010109697269739e29ce7f00",
+      "console_line": "iris @B0lSSVMCIAIDAQEBCUQzIhGId2ZVAQEBAgEBAQIEAQEJaXJpc54pzn8A\r\n"
+    },
+    {
+      "name": "cobs_zero_and_ff",
+      "frame": {
+        "channel": 5,
+        "type": 33,
+        "flags": 28,
+        "session_id": 2309737967,
+        "request_id": 270544960,
+        "stream_id": 1348497536,
+        "sequence": 2426450112
+      },
+      "payload_hex": "00ff0069726973ff",
+      "wire_hex": "0a49524953022005211c010112efcdab894030201080706050c0b0a0900801010102ff0a69726973ff69b43ea000"
+    },
+    {
+      "name": "file_stat_relative_path",
+      "frame": {
+        "channel": 8,
+        "type": 3,
+        "flags": 0,
+        "session_id": 16909060,
+        "request_id": 270544960,
+        "stream_id": 0,
+        "sequence": 9
+      },
+      "payload_hex": "036600086170702e6a736f6e",
+      "wire_hex": "09495249530220080301010109040302014030201001010102090101020c01010303660e086170702e6a736f6ec401f36f00"
+    },
+    {
+      "name": "file_write_open_relative_path",
+      "frame": {
+        "channel": 8,
+        "type": 15,
+        "flags": 0,
+        "session_id": 16909060,
+        "request_id": 270544960,
+        "stream_id": 0,
+        "sequence": 10
+      },
+      "payload_hex": "030008006366676170702e6a736f6e0600000000000000000000000000000000000000",
+      "wire_hex": "09495249530220080f010101090403020140302010010101020a010102230101020302080d6366676170702e6a736f6e060101010101010101010101010101010101010535e4c9c200"
+    },
+    {
+      "name": "system_update_inventory_request",
+      "frame": {
+        "channel": 9,
+        "type": 14,
+        "flags": 0,
+        "session_id": 16909060,
+        "request_id": 270544960,
+        "stream_id": 0,
+        "sequence": 1
+      },
+      "payload_hex": "",
+      "wire_hex": "09495249530220090e01010109040302014030201001010102010101010101010554f411b900"
+    },
+    {
+      "name": "hello_explicit_recovery_identity",
+      "frame": {
+        "channel": 0,
+        "type": 1,
+        "flags": 1,
+        "session_id": 16909060,
+        "request_id": 0,
+        "stream_id": 0,
+        "sequence": 1
+      },
+      "payload_hex": "0110000000000000000000000000000000000004020002000e0100020f0a006d6f736169636f2d763110080065737033327333311107006d6f736169636f12020001001308000000000000000000140400c8af0000150b0072657461696e65642d76311701000019010001",
+      "wire_hex": "07495249530220030101010105040302010101010101010102010101026b0101030110010101010101010101010101010101010304020202030e0104020f0a0d6d6f736169636f2d763110080b657370333273333111070a6d6f736169636f12020201031308010101010101010103140403c8af0103150b0e72657461696e65642d7631170101031901060158196aa300",
+      "console_line": "@iris/0.2 B0lSSVMCIAMBAQEBBQQDAgEBAQEBAQEBAgEBAQJrAQEDARABAQEBAQEBAQEBAQEBAQEBAwQCAgIDDgEEAg8KDW1vc2FpY28tdjEQCAtlc3AzMnMzMREHCm1vc2FpY28SAgIBAxMIAQEBAQEBAQEDFAQDyK8BAxULDnJldGFpbmVkLXYxFwEBAxkBBgFYGWqjAA==\r\n"
+    },
+    {
+      "name": "tasks_response_two",
+      "frame": {
+        "channel": 0,
+        "type": 24,
+        "flags": 1,
+        "session_id": 16909060,
+        "request_id": 270544960,
+        "stream_id": 0,
+        "sequence": 12
+      },
+      "payload_hex": "39300000000000000200000011000000800100001200000000030000",
+      "wire_hex": "074952495302200318010101090403020140302010010101020c0101021c010103393001010101010202010102110101038001010212010101020301052b7a8b7800",
+      "console_line": "iris @B0lSSVMCIAMYAQEBCQQDAgFAMCAQAQEBAgwBAQIcAQEDOTABAQEBAQICAQECEQEBA4ABAQISAQEBAgMBBSt6i3gA\r\n"
+    },
+    {
+      "name": "pointer_v1_begin",
+      "frame": {
+        "channel": 0,
+        "type": 16,
+        "flags": 0,
+        "session_id": 16909060,
+        "request_id": 3,
+        "stream_id": 0,
+        "sequence": 1
+      },
+      "payload_hex": "01100100e80300000c00000000003f01ef00000078563412",
+      "wire_hex": "07495249530220021001010106040302010301010101010102010101021801010401100103e80301020c01010101043f01ef010105785634120492c66900",
+      "console_line": "iris @B0lSSVMCIAIQAQEBBgQDAgEDAQEBAQEBAgEBAQIYAQEEARABA+gDAQIMAQEBAQQ/Ae8BAQV4VjQSBJLGaQA=\r\n"
+    },
+    {
+      "name": "enter_recovery_v1",
+      "frame": {
+        "channel": 0,
+        "type": 16,
+        "flags": 0,
+        "session_id": 16909060,
+        "request_id": 3,
+        "stream_id": 0,
+        "sequence": 1
+      },
+      "payload_hex": "ff7f0200e803000000000000",
+      "wire_hex": "07495249530220021001010106040302010301010101010102010101020c010104ff7f0203e8030101010101053e7d9fa200",
+      "console_line": "iris @B0lSSVMCIAIQAQEBBgQDAgEDAQEBAQEBAgEBAQIMAQEE/38CA+gDAQEBAQEFPn2fogA=\r\n"
+    },
+    {
+      "name": "hello_ack_data_binding",
+      "frame": {
+        "channel": 0,
+        "type": 2,
+        "flags": 1,
+        "session_id": 16909060,
+        "request_id": 0,
+        "stream_id": 0,
+        "sequence": 7
+      },
+      "payload_hex": "010102030405060708090a0b0c0d0e0f10",
+      "wire_hex": "074952495302200302010101050403020101010101010101020701010211010116010102030405060708090a0b0c0d0e0f108cb2279a00"
+    },
+    {
+      "name": "snapshot_final_crc",
+      "frame": {
+        "channel": 3,
+        "type": 4,
+        "flags": 18,
+        "session_id": 16909060,
+        "request_id": 42,
+        "stream_id": 7,
+        "sequence": 8
+      },
+      "payload_hex": "0000000003000000616263c2412435",
+      "wire_hex": "0a495249530220030412010106040302012a01010207010102080101020f010101010101020301010c616263c241243596c8fc4500"
+    }
+  ]
+}

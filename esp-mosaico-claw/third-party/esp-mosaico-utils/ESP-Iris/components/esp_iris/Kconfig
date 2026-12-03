@@ -1,0 +1,651 @@
+menu "ESP-Iris device link"
+
+config ESP_IRIS_ENABLE
+    bool "Enable ESP-Iris"
+    default y
+
+if ESP_IRIS_ENABLE
+
+menu "Declared firmware compatibility"
+
+config ESP_IRIS_FIRMWARE_ROLE
+    int "Firmware role (0 unknown, 1 normal application, 2 recovery)"
+    range 0 2
+    default 0
+    help
+        Products must explicitly declare each image role. Project names and
+        version strings are not used to infer this value.
+
+config ESP_IRIS_PRODUCT_CONTRACT
+    string "Product compatibility contract identifier"
+    default ""
+
+config ESP_IRIS_BOARD_ID
+    string "Board compatibility identifier"
+    default ""
+
+config ESP_IRIS_LAYOUT_ID
+    string "Partition layout contract identifier"
+    default ""
+    help
+        A declaration, not an inventory hash. Validate the actual partition
+        inventory before system updates.
+
+config ESP_IRIS_RECOVERY_ABI
+    int "Recovery ABI version (0 unspecified)"
+    range 0 65535
+    default 0
+
+config ESP_IRIS_HEALTH_TIMEOUT_MS
+    int "Product health observation timeout in milliseconds"
+    range 1000 600000
+    default 45000
+
+endmenu
+
+config ESP_IRIS_NVS_PARTITION_NAME
+    string "NVS partition used for Iris retained state"
+    default "nvs"
+    help
+        Label of the NVS partition that stores the TCP pairing token and
+        crash-loop record. Device ID is derived from the factory eFuse Base
+        MAC and does not use NVS. The partition table must contain
+        an NVS partition with this label. Keep the default for shared NVS, or
+        select a product-owned system metadata partition to isolate Iris state
+        from application data.
+
+menu "Crash-loop recovery"
+
+config ESP_IRIS_CRASH_LOOP_TRACKING
+    bool "Track consecutive unplanned crash resets"
+    default y
+    help
+        Persist the identity and reset result of the last started image in the
+        Iris NVS namespace. On the next boot, panic, watchdog and CPU-lockup
+        resets are attributed to that image. Planned software restarts are not
+        counted. The state is stored as one versioned NVS blob and survives
+        application updates and ordinary resets.
+
+config ESP_IRIS_CRASH_LOOP_RECOVERY
+    bool "Enter recovery after repeated crashes"
+    depends on ESP_IRIS_CRASH_LOOP_TRACKING
+    depends on ESP_IRIS_FIRMWARE_ROLE = 1
+    default y
+    help
+        When the configured limit is reached, select the recovery partition
+        through esp_iris_platform_select_recovery_target() and perform a
+        planned software restart. The default platform hook selects the
+        factory application partition. Products with another retained
+        recovery layout may override the hook.
+
+config ESP_IRIS_CRASH_LOOP_LIMIT
+    int "Consecutive crash limit"
+    depends on ESP_IRIS_CRASH_LOOP_TRACKING
+    range 1 100
+    default 3
+
+config ESP_IRIS_CRASH_LOOP_STABLE_MS
+    int "Stable runtime before clearing the counter (ms)"
+    depends on ESP_IRIS_CRASH_LOOP_TRACKING
+    range 1000 600000
+    default 30000
+    help
+        A normal application that remains alive for this interval clears its
+        own consecutive crash count. Products may clear it earlier by calling
+        esp_iris_mark_healthy(). Recovery firmware never clears the failed
+        normal application's record merely by remaining alive.
+
+config ESP_IRIS_CRASH_LOOP_COUNT_POWER_FAULTS
+    bool "Count brownout and power-glitch resets as crashes"
+    depends on ESP_IRIS_CRASH_LOOP_TRACKING
+    default n
+    help
+        Disabled by default because an unstable supply can otherwise cause
+        repeated NVS writes and incorrectly quarantine healthy firmware.
+
+endmenu
+
+menu "Device transports"
+
+config ESP_IRIS_TRANSPORT_USB
+    bool "USB CDC console and independent Iris data interface"
+    depends on IDF_TARGET_ESP32S31
+    depends on !BSP_USB_CONSOLE
+    select TINYUSB_CDC_ENABLED
+    select TINYUSB_SUSPEND_CALLBACK
+    select TINYUSB_RESUME_CALLBACK
+    help
+        The application USB console remains readable by standard terminals.
+        Iris control requests are printable commands; bulk content uses the
+        independently discovered data interface.
+
+config ESP_IRIS_TRANSPORT_USB_SERIAL_JTAG
+    bool "USB Serial/JTAG console commands"
+    depends on SOC_USB_SERIAL_JTAG_SUPPORTED
+    select USJ_ENABLE_USB_SERIAL_JTAG
+    help
+        Extend the standard USB Serial/JTAG console with Iris commands. The
+        native monitor, hardware reset/download and JTAG remain usable. Iris
+        shares an installed driver and never disables its DTR/RTS behavior.
+
+config ESP_IRIS_TRANSPORT_UART
+    bool "UART console commands"
+    help
+        Extend a UART console with printable Iris commands. Select external console input to extend an existing product REPL;
+        otherwise Iris is the sole reader of this UART.
+
+config ESP_IRIS_UART_NUM
+    int "UART port"
+    depends on ESP_IRIS_TRANSPORT_UART
+    range 0 2 if SOC_UART_NUM > 2
+    range 0 1 if SOC_UART_NUM <= 2
+    default 0
+
+config ESP_IRIS_UART_BAUDRATE
+    int "Dedicated UART baud rate" if !ESP_CONSOLE_UART || ESP_IRIS_UART_NUM != ESP_CONSOLE_UART_NUM
+    depends on ESP_IRIS_TRANSPORT_UART
+    range 9600 3000000
+    default ESP_CONSOLE_UART_BAUDRATE if ESP_CONSOLE_UART && ESP_IRIS_UART_NUM = ESP_CONSOLE_UART_NUM
+    default 115200
+    help
+        The primary IDF console always retains ESP_CONSOLE_UART_BAUDRATE so
+        bootloader, application and stock monitor use the same baud rate.
+        This setting controls only a UART that is not the primary console.
+
+config ESP_IRIS_UART_TX_GPIO
+    int "UART TX GPIO (-1 keeps the console pin)"
+    depends on ESP_IRIS_TRANSPORT_UART
+    default -1
+
+config ESP_IRIS_UART_RX_GPIO
+    int "UART RX GPIO (-1 keeps the console pin)"
+    depends on ESP_IRIS_TRANSPORT_UART
+    default -1
+
+config ESP_IRIS_TRANSPORT_TCP
+    bool "TCP console and independent data server"
+    default y if !ESP_IRIS_TRANSPORT_USB && !ESP_IRIS_TRANSPORT_USB_SERIAL_JTAG && !ESP_IRIS_TRANSPORT_UART
+    help
+        Listen on all device interfaces. ESP-Iris does not initialize Wi-Fi,
+        provision credentials, or create a network interface.
+
+comment "Console transports share one control owner; data binds independently"
+    help
+        Enabled consoles remain available for standard output. A physical
+        connection does not authorize requests; machine clients negotiate 0.2
+        without changing the console mode. Data has its own authenticated session.
+
+endmenu
+
+config ESP_IRIS_CONSOLE_EXTERNAL_INPUT
+    bool "Use the product's existing console input dispatcher"
+    depends on (ESP_IRIS_TRANSPORT_UART && !ESP_IRIS_TRANSPORT_USB_SERIAL_JTAG) || (ESP_IRIS_TRANSPORT_USB_SERIAL_JTAG && !ESP_IRIS_TRANSPORT_UART)
+    depends on !ESP_IRIS_TRANSPORT_USB && !ESP_IRIS_TRANSPORT_TCP
+    default n
+    help
+        The product initializes and owns its UART or USB Serial/JTAG REPL before
+        starting Iris. Register the iris namespace using esp_iris_console.h,
+        or submit complete lines from a custom console dispatcher. Iris never
+        reads stdin or installs/uninstalls the product's driver in this mode.
+        Set the REPL maximum line size to ESP_IRIS_CONSOLE_LINE_BYTES.
+
+config ESP_IRIS_TRANSPORT_CLAIM_TIMEOUT_MS
+    int "Provisional transport handshake timeout (ms)"
+    range 250 10000
+    default 2000
+    help
+        Maximum time a physical connection may wait for a valid HELLO_ACK when
+        more than one transport is enabled. On timeout ESP-Iris releases that
+        candidate and gives other connected transports a chance to negotiate.
+
+config ESP_IRIS_DATA_LINK
+    bool "Independent bulk data link"
+    depends on ESP_IRIS_TRANSPORT_USB || ESP_IRIS_TRANSPORT_TCP
+    default y
+    help
+        USB exposes CDC interface 1 for data; TCP uses a separate port.
+        UART and USB Serial/JTAG provide the printable control link only.
+
+config ESP_IRIS_TCP_DATA_PORT
+    int "TCP data port"
+    depends on ESP_IRIS_TRANSPORT_TCP
+    range 1 65535
+    default 19773
+
+config ESP_IRIS_TCP_PORT
+    int "Raw TCP listen port"
+    depends on ESP_IRIS_TRANSPORT_TCP
+    range 1024 65535
+    default 19772
+
+config ESP_IRIS_USB_FIFO_PSRAM
+    bool "Place USB CDC software FIFOs in PSRAM"
+    depends on ESP_IRIS_TRANSPORT_USB && ESP_IRIS_WIRE_BUFFERS_PSRAM
+    depends on SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+    default y
+    help
+        Keep FIFO capacities unchanged while moving only their byte storage
+        to external BSS. Endpoint DMA buffers, stream state and FreeRTOS mutexes
+        stay internal. Intended for normal, non-writer firmware with PSRAM XIP.
+        Uses a checked build-time adaptation of TinyUSB 0.21 CDC storage; managed
+        component files are never modified. Unsupported source fails the build.
+
+config ESP_IRIS_USB_TASK_STACK_SIZE
+    int "TinyUSB device task stack size (bytes)"
+    depends on ESP_IRIS_TRANSPORT_USB
+    range 2048 16384
+    default 4096
+    help
+        Keep the USB callback task stack internal. Products may lower this
+        only after measuring USB callbacks under their complete workload.
+        Recovery retains the default independently of normal applications.
+
+config ESP_IRIS_TCP_DEFER_UNTIL_NETIF
+    bool "Defer TCP listener until the product creates a network interface"
+    depends on ESP_IRIS_TRANSPORT_TCP
+    default n
+    help
+        Keep TCP available without creating the global lwIP task on USB-only
+        boots. The product owns network interface creation; ESP-Iris starts
+        listening as soon as an interface exists. No IP address is required.
+
+config ESP_IRIS_USB_SERIAL_JTAG_RX_BUFFER_BYTES
+    int "USB Serial/JTAG receive ring size"
+    depends on ESP_IRIS_TRANSPORT_USB_SERIAL_JTAG
+    range 512 8192
+    default 2048
+
+config ESP_IRIS_USB_SERIAL_JTAG_TX_BUFFER_BYTES
+    int "USB Serial/JTAG transmit ring size"
+    depends on ESP_IRIS_TRANSPORT_USB_SERIAL_JTAG
+    range 512 8192
+    default 2048
+
+config ESP_IRIS_SERVICE_STACK_SIZE
+    int "Slow service executor stack bytes"
+    range 4096 32768
+    default 6144
+    help
+        One lazy bounded worker owns RPC callbacks and OTA flash steps.
+        Its owned business request/result buffers and stack are released after
+        the idle interval, unless the persistent-worker option is enabled.
+
+config ESP_IRIS_SERVICE_IDLE_TIMEOUT_MS
+    int "Slow service executor idle release delay (ms)"
+    range 100 60000
+    default 1000
+    help
+        Release the lazy service worker and its business request/result buffers after
+        this much idle time. Active operations and responses waiting for TX
+        space are never reclaimed.
+
+config ESP_IRIS_SERVICE_PERSISTENT
+    bool "Retain one slow-service worker across sessions"
+    default n
+    help
+        Create the worker on first use and retain it until reset, including
+        across esp_iris_stop/start. This bounds peak stack residency: a new
+        worker cannot overlap an old self-deleted task awaiting idle cleanup.
+        The idle release delay is ignored. Active work remains serialized.
+
+config ESP_IRIS_SERVICE_CONTEXT_PSRAM
+    bool "Place slow-service request/result contexts in PSRAM"
+    depends on ESP_IRIS_WIRE_BUFFERS_PSRAM
+    default n
+    help
+        Keep the executor stack internal but allocate its owned business input
+        and result context in PSRAM. There is no duplicate protocol runtime.
+        Allocation failure never falls back to internal RAM. Do not
+        enable in a firmware that writes Flash through ESP-Iris.
+
+config ESP_IRIS_TASK_STACK_SIZE
+    int "Worker task stack size (bytes)"
+    range 3072 8192
+    default 3328
+
+config ESP_IRIS_TASK_PRIORITY
+    int "Worker task priority"
+    range 1 20
+    default 5
+
+config ESP_IRIS_REDIRECT_STDIO
+    bool "Redirect stdout/stderr to Iris logs"
+    default y
+    help
+        Capture standard output and error for Iris console and live logs.
+        Disable to keep the native ESP-IDF console output unchanged.
+
+config ESP_IRIS_LOG_RING_BYTES
+    int "stdout/stderr log ring size"
+    range 2048 16384
+    default 8192
+    help
+        Bounds both the pending live-log queue and the recent record history
+        retained in a Core Dump memory section. Records already delivered to
+        the host remain available as crash evidence until overwritten by newer
+        records.
+
+config ESP_IRIS_USB_EARLY_LOGS
+    bool "Capture application startup logs before app_main"
+    depends on ESP_IRIS_TRANSPORT_USB && ESP_IRIS_REDIRECT_STDIO
+    default y
+    help
+        Install the bounded stdout/stderr log tap before calling app_main.
+        esp_iris_start() later starts USB and sends the pending text to an
+        ordinary serial monitor without requiring an Iris handshake. Native
+        console output is preserved. This does not capture ROM, bootloader,
+        constructors or system initialization before app_main. Disable when
+        another component owns the app_main linker wrapper.
+
+config ESP_IRIS_USB_CONSOLE_HOST_WAIT_MS
+    int "Wait for a USB console host during Iris start (ms)"
+    depends on ESP_IRIS_TRANSPORT_USB && ESP_IRIS_REDIRECT_STDIO
+    range 0 5000
+    default 1500
+    help
+        After starting the USB transport and worker, wait at most this long
+        for a terminal to open CDC0 before returning from esp_iris_start().
+        Timeout is not an error; the application continues and the bounded
+        log ring retains pending output until a host connects. Set to zero
+        to start immediately. Already started instances do not wait again.
+
+choice ESP_IRIS_LOG_RING_STORAGE
+    prompt "stdout/stderr log ring storage"
+    default ESP_IRIS_LOG_RING_STORAGE_PSRAM if SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+    default ESP_IRIS_LOG_RING_STORAGE_INTERNAL
+    help
+        Select where the fixed log ring is allocated. Both choices map the
+        ring into the Core Dump so recent records are written to the coredump
+        partition after a panic when flash Core Dump support is enabled.
+
+config ESP_IRIS_LOG_RING_STORAGE_PSRAM
+    bool "External PSRAM"
+    depends on SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+    help
+        Preserve internal RAM by placing the ring in the external-RAM Core
+        Dump section. A crash caused by PSRAM, cache or MSPI corruption can
+        make this evidence unavailable.
+
+config ESP_IRIS_LOG_RING_STORAGE_INTERNAL
+    bool "Internal DRAM"
+    help
+        Place the ring in internal DRAM for the strongest crash-time
+        reliability at the cost of internal memory.
+
+endchoice
+
+config ESP_IRIS_CRASH_CHUNK_BYTES
+    int "Maximum coredump bytes per response"
+    range 256 2048
+    default 1024
+    help
+        Bounds each read-only crash evidence response. The implementation
+        reuses the receive frame buffer; no full coredump is allocated in RAM.
+
+config ESP_IRIS_MAX_RPC_HANDLERS
+    int "Maximum registered RPC handlers"
+    range 1 32
+    default 8
+
+config ESP_IRIS_RPC_BODY_BYTES
+    int "Maximum RPC request or response body"
+    range 128 2048
+    default 1024
+
+config ESP_IRIS_RPC_RESPONSE_PSRAM
+    bool "Place slow-service result storage in PSRAM"
+    depends on SPIRAM && !ESP_IRIS_OTA && !ESP_IRIS_SYSTEM_UPDATE
+    default n
+    help
+        Preserve the existing configuration key while moving the executor's
+        raw result buffer to PSRAM. RPC registration no longer allocates an
+        independent response buffer. This option does not move the input
+        context or callback stack.
+        Allocation failure never falls back to internal RAM.
+
+config ESP_IRIS_SERVICE_STATE_PSRAM
+    bool "Place service metadata in PSRAM"
+    depends on ESP_IRIS_WIRE_BUFFERS_PSRAM
+    default n
+    help
+        Allocate RPC/job/media control metadata in PSRAM without an internal
+        fallback. With external BSS enabled, also place the fixed file-volume
+        registry there; its capacity and lifetime are unchanged. Synchronization locks and task stacks remain internal.
+        Like external wire buffers, this is for normal non-writer firmware.
+
+config ESP_IRIS_TASK_MEMORY_OBSERVATION
+    bool "Allow on-demand snapshots of every task's stack high-water mark"
+    depends on FREERTOS_USE_TRACE_FACILITY
+    default n
+    help
+        Enables a read-only task snapshot API. Each query temporarily allocates
+        a FreeRTOS status array and scans the task stacks. No background
+        sampler or per-allocation heap tracking is started.
+
+config ESP_IRIS_MAX_JOBS
+    int "Maximum retained jobs"
+    range 1 16
+    default 4
+
+config ESP_IRIS_MEDIA_LATEST_BYTES
+    int "Latest media chunk buffer per active channel"
+    range 256 3840
+    default 3840
+    help
+        Allocated only while mirror/IMAGE/AUDIO streaming is active. A newer
+        submission replaces an unsent one and increments the drop count.
+
+config ESP_IRIS_MEDIA_BUFFER_PSRAM
+    bool "Place latest media chunk buffers in PSRAM"
+    depends on SPIRAM && !ESP_IRIS_OTA && !ESP_IRIS_SYSTEM_UPDATE
+    default n
+    help
+        Allocate only the optional latest media chunks from external RAM.
+        ESP-Iris copies each chunk into its wire frame before USB
+        transmission. Keep this disabled in firmware that writes Flash via
+        ESP-Iris, because PSRAM may be inaccessible while cache is disabled.
+
+config ESP_IRIS_WIRE_BUFFERS_PSRAM
+    bool "Place protocol wire frame buffers in PSRAM"
+    depends on SPIRAM && SPIRAM_XIP_FROM_PSRAM
+    depends on !ESP_IRIS_OTA && !ESP_IRIS_SYSTEM_UPDATE
+    default n
+    help
+        Allocate the protocol RX and TX frames from PSRAM when ESP-Iris
+        starts, including a separate pair for each transient service work
+        copy. The USB driver copies data through its own internal DMA/FIFO
+        buffers. Keep this disabled for ESP-Iris Flash writers. Validate
+        protocol traffic and recovery on the target before product use.
+
+config ESP_IRIS_MAX_FILE_VOLUMES
+    int "Maximum registered logical file volumes"
+    range 1 8
+    default 2
+
+config ESP_IRIS_FILE_CHUNK_BYTES
+    int "Maximum file data bytes per transfer frame"
+    range 256 2048
+    default 1024
+    help
+        Bounds the file task work/completion buffers and each stop-and-wait
+        read or write.
+
+config ESP_IRIS_FILE_TASK_STACK_SIZE
+    int "File service task stack size (bytes)"
+    range 3072 8192
+    default 6144
+    help
+        Includes headroom for filesystem-specific directory and rename call
+        chains in addition to the bounded ESP-Iris path buffers.
+
+config ESP_IRIS_FILE_TASK_PRIORITY
+    int "File service task priority"
+    range 1 10
+    default 3
+
+config ESP_IRIS_OTA
+    bool "Enable the bounded OTA image writer"
+    default y
+    help
+        Enables the OTA channel that receives, validates and writes an image.
+        Enable it in factory recovery firmware, or in a normal application
+        that intentionally performs direct application-layer OTA. A normal
+        application using recovery-assisted OTA may disable this option; it
+        then needs only the product-specific enter-recovery control path.
+
+        OTA is exposed only when an eligible non-running OTA partition exists.
+        Factory, NVS, coredump and crash metadata partitions are never targets.
+
+config ESP_IRIS_OTA_DEFAULT_VIA_RECOVERY
+    bool "Use factory-recovery-assisted OTA for this normal application"
+    default n
+    help
+        Declares the product policy for a normal application: the Gateway asks
+        it to boot the fixed factory recovery image before transferring the
+        update. The normal application can disable ESP_IRIS_OTA to omit the
+        image writer, while still implementing RPC 0x7fff/2 to select and boot
+        recovery. The recovery image itself must enable ESP_IRIS_OTA.
+
+        The Gateway reports recovery entry, reconnect and transfer as one
+        queryable operation. Select recovery execution on the Gateway as well;
+        firmware configuration cannot silently change an explicit host request.
+
+config ESP_IRIS_OTA_ALLOW_APPLICATION_FALLBACK
+    bool "Allow fallback to application-layer OTA"
+    depends on ESP_IRIS_OTA && ESP_IRIS_OTA_DEFAULT_VIA_RECOVERY
+    default n
+    help
+        Keeps the OTA writer in a recovery-first normal application so a host
+        may explicitly retry with application execution. The Gateway never
+        falls back silently: failure to enter recovery fails that operation.
+
+config ESP_IRIS_OTA_REQUIRE_PROJECT_NAME_MATCH
+    bool "Require OTA project name to match the running firmware"
+    default n
+    help
+        Rejects an OTA image when its esp_app_desc_t project_name differs
+        from the project_name of the running firmware. The policy is
+        advertised to the Gateway so recovery-first updates can be rejected
+        before entering recovery when the normal firmware requires a match.
+
+        Leave this disabled to allow intentional project renames and
+        cross-project updates. Image integrity and the project/version
+        metadata supplied with OTA are still validated independently.
+
+config ESP_IRIS_OTA_CHUNK_BYTES
+    int "Maximum OTA payload bytes per request"
+    depends on ESP_IRIS_OTA
+    range 256 3968
+    default 1024
+    help
+        Number of image bytes in each OTA DATA request. The upper bound keeps
+        an aligned data block plus its 4-byte offset within the protocol's
+        4000-byte payload limit.
+
+config ESP_IRIS_SYSTEM_INVENTORY
+    bool "Expose read-only system Flash inventory"
+    default n
+    help
+        Enables a small, read-only provider interface for reporting hashes of
+        the actually installed bootloader and partition table plus the last
+        committed system-update result. This can be enabled in normal and
+        recovery firmware without exposing a Flash writer.
+
+config ESP_IRIS_SYSTEM_UPDATE
+    bool "Enable authenticated multi-image system update transport"
+    select ESP_IRIS_SYSTEM_INVENTORY
+    default n
+    help
+        Enables the protocol and product backend interface used to install a
+        signed update plan containing application, bootloader, partition-table
+        or product-defined data components. ESP-Iris itself never grants raw
+        Flash access: a registered product backend must authenticate the
+        manifest, authorize every descriptor and implement commit policy.
+
+        Enable this only in a retained recovery image. Normal applications
+        may enable ESP_IRIS_SYSTEM_INVENTORY for post-reboot verification and
+        should otherwise expose only the enter-recovery control path.
+
+config ESP_IRIS_SYSTEM_UPDATE_CHUNK_BYTES
+    int "Maximum system-update data bytes per request"
+    depends on ESP_IRIS_SYSTEM_UPDATE
+    range 256 3968
+    default 1024
+    help
+        Negotiated with the host at BEGIN and COMPONENT_BEGIN. The maximum
+        keeps an aligned data block and its 24-byte header inside the
+        4000-byte protocol payload. Larger blocks reduce request round trips
+        and Flash-write calls; only one service request may be outstanding.
+
+config ESP_IRIS_SYSTEM_UPDATE_MANIFEST_BYTES
+    int "Maximum authenticated system-update manifest size"
+    depends on ESP_IRIS_SYSTEM_UPDATE
+    range 256 3072
+    default 2048
+
+config ESP_IRIS_SYSTEM_UPDATE_SIGNATURE_BYTES
+    int "Maximum system-update manifest signature size"
+    depends on ESP_IRIS_SYSTEM_UPDATE
+    range 64 512
+    default 256
+
+config ESP_IRIS_SYSTEM_UPDATE_MAX_COMPONENTS
+    int "Maximum components in one system update"
+    depends on ESP_IRIS_SYSTEM_UPDATE
+    range 1 8
+    default 4
+
+config ESP_IRIS_TCP_PAIRING
+    bool "Require challenge-HMAC pairing on raw TCP"
+    depends on ESP_IRIS_TRANSPORT_TCP
+    default n
+    help
+        Generates a random token in NVS. The token never crosses the device
+        link; each session proves possession using a fresh challenge.
+
+config ESP_IRIS_AUTH_FAILURE_DELAY_MS
+    int "Minimum delay after a failed pairing proof"
+    depends on ESP_IRIS_TCP_PAIRING
+    range 100 5000
+    default 500
+
+config ESP_IRIS_USB_VID
+    hex "USB vendor ID"
+    depends on ESP_IRIS_TRANSPORT_USB
+    range 0x0001 0xFFFF
+    default 0x303A
+
+config ESP_IRIS_USB_AUTO_DOWNLOAD
+    bool "Allow USB console entry into ROM download mode"
+    depends on ESP_IRIS_TRANSPORT_USB && IDF_TARGET_ESP32S31
+    default y
+    help
+        Recognize esptool DTR/RTS download sequences on CDC0 only. CDC1 keeps
+        its independent Iris data session. The Iris idf.py extension follows
+        the same physical device through ROM and application re-enumeration
+        for flash/app-flash followed by monitor. The USB VID/PID is unchanged.
+        Firmware without this feature still needs manual Boot/ROM entry for
+        the first installation. This local USB action does not use Iris RPC.
+
+config ESP_IRIS_USB_PID
+    hex "USB product ID"
+    depends on ESP_IRIS_TRANSPORT_USB
+    range 0x0001 0xFFFF
+    default 0x4002
+    help
+        0x4002 is suitable for development and matches Espressif TinyUSB CDC
+        examples. Allocate a product PID before production distribution.
+
+config ESP_IRIS_USB_MANUFACTURER
+    string "USB manufacturer string"
+    depends on ESP_IRIS_TRANSPORT_USB
+    default "Espressif"
+
+config ESP_IRIS_USB_PRODUCT
+    string "USB product string"
+    depends on ESP_IRIS_TRANSPORT_USB
+    default "ESP-Iris"
+
+endif
+
+endmenu

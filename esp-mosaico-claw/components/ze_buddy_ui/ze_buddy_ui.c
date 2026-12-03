@@ -33,6 +33,7 @@ static struct {
     lv_obj_t *eye_right;
     lv_obj_t *status_label;
     lv_obj_t *sub_label;
+    lv_obj_t *setup_btn;
     lv_timer_t *anim_timer;
     esp_timer_handle_t hold_timer;
     bool pressed;
@@ -72,6 +73,14 @@ static void screen_touch_cb(lv_event_t *e)
         if (was_short && code == LV_EVENT_RELEASED && s_ui.callbacks.on_tap) {
             s_ui.callbacks.on_tap(s_ui.callbacks.user_ctx);
         }
+    }
+}
+
+static void setup_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_ui.callbacks.on_long_press_10s) {
+        s_ui.callbacks.on_long_press_10s(s_ui.callbacks.user_ctx);
     }
 }
 
@@ -209,7 +218,7 @@ esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
     s_ui.status_label = lv_label_create(s_ui.screen);
     lv_label_set_text(s_ui.status_label, "Ze_buddy_AI");
     lv_obj_set_style_text_color(s_ui.status_label, lv_color_hex(0xE2E8F0), 0);
-    lv_obj_align(s_ui.status_label, LV_ALIGN_BOTTOM_MID, 0, -68);
+    lv_obj_align(s_ui.status_label, LV_ALIGN_BOTTOM_MID, 0, -118);
 
     s_ui.sub_label = lv_label_create(s_ui.screen);
     lv_label_set_long_mode(s_ui.sub_label, LV_LABEL_LONG_WRAP);
@@ -217,7 +226,23 @@ esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
     lv_obj_set_style_text_align(s_ui.sub_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(s_ui.sub_label, s_ui.subtitle[0] ? s_ui.subtitle : "Conectando à VPS...");
     lv_obj_set_style_text_color(s_ui.sub_label, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(s_ui.sub_label, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_align(s_ui.sub_label, LV_ALIGN_BOTTOM_MID, 0, -76);
+
+    s_ui.setup_btn = lv_button_create(s_ui.screen);
+    lv_obj_set_size(s_ui.setup_btn, 220, 44);
+    lv_obj_set_style_bg_color(s_ui.setup_btn, lv_color_hex(0x1E293B), 0);
+    lv_obj_set_style_border_color(s_ui.setup_btn, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_border_width(s_ui.setup_btn, 1, 0);
+    lv_obj_set_style_radius(s_ui.setup_btn, 10, 0);
+    lv_obj_align(s_ui.setup_btn, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_add_event_cb(s_ui.setup_btn, setup_btn_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *btn_lbl = lv_label_create(s_ui.setup_btn);
+    lv_label_set_text(btn_lbl, "Configurar Wi-Fi / Ajustes");
+    lv_obj_set_style_text_color(btn_lbl, lv_color_hex(0xE2E8F0), 0);
+    lv_obj_center(btn_lbl);
+    if (s_ui.state != ZE_BUDDY_UI_CONNECTING) {
+        lv_obj_add_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
+    }
 
     s_ui.active = true;
     apply_eye_visuals(false);
@@ -262,6 +287,13 @@ void ze_buddy_ui_set_state(ze_buddy_ui_state_t state, const char *subtitle)
         apply_eye_visuals(false);
         if (s_ui.sub_label && subtitle) {
             lv_label_set_text(s_ui.sub_label, s_ui.subtitle);
+        }
+        if (s_ui.setup_btn) {
+            if (state == ZE_BUDDY_UI_CONNECTING) {
+                lv_obj_clear_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
+            }
         }
         display_service_session_unlock(s_ui.session);
     }

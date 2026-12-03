@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import struct
 
@@ -55,14 +56,26 @@ async def transcribe_audio(
         return str(payload.get("text", "")).strip()
 
 
-async def synthesize_speech_edge(text: str, voice: str = "pt-BR-AntonioNeural") -> bytes:
-    """Sintetiza voz neural via Edge-TTS (ex: pt-BR-AntonioNeural, mesma voz do Xiaozhi)."""
+async def synthesize_speech_edge(text: str, voice: str = "pt-BR-AntonioNeural", pcm_16k: bool = False) -> bytes:
+    """Sintetiza voz neural via Edge-TTS (opcionalmente convertendo MP3 -> PCM 16kHz mono)."""
     communicate = edge_tts.Communicate(text, voice=voice)
     buf = bytearray()
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
             buf.extend(chunk["data"])
-    return bytes(buf)
+    mp3_bytes = bytes(buf)
+    if not pcm_16k or not mp3_bytes:
+        return mp3_bytes
+
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    pcm_out, _ = await proc.communicate(mp3_bytes)
+    return pcm_out
 
 
 async def synthesize_speech(
@@ -75,7 +88,7 @@ async def synthesize_speech(
     """Gera áudio TTS via Edge-TTS (padrão pt-BR-AntonioNeural) ou endpoint OpenAI-compatible."""
     selected_voice = voice or settings.tts_voice or "pt-BR-AntonioNeural"
     if provider == "edge" or selected_voice.endswith("Neural"):
-        return await synthesize_speech_edge(text, voice=selected_voice)
+        return await synthesize_speech_edge(text, voice=selected_voice, pcm_16k=(response_format == "pcm"))
 
     url = f"{settings.tts_base_url.rstrip('/')}/audio/speech"
     headers = {

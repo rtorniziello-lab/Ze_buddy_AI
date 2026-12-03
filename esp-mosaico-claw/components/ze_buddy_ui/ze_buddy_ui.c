@@ -34,6 +34,13 @@ static struct {
     lv_obj_t *status_label;
     lv_obj_t *sub_label;
     lv_obj_t *setup_btn;
+    lv_obj_t *wifi_panel;
+    lv_obj_t *wifi_list;
+    lv_obj_t *pw_panel;
+    lv_obj_t *pw_title;
+    lv_obj_t *pw_input;
+    lv_obj_t *kb;
+    char selected_ssid[33];
     lv_timer_t *anim_timer;
     esp_timer_handle_t hold_timer;
     bool pressed;
@@ -48,7 +55,7 @@ static void hold_10s_cb(void *arg)
         return;
     }
     s_ui.hold_triggered = true;
-    ESP_LOGI(TAG, "Toque >10s detectado na tela de olhos -> abrindo Ajustes");
+    ESP_LOGI(TAG, "Toque >10s detectado -> abrindo Ajustes");
     if (s_ui.callbacks.on_long_press_10s) {
         s_ui.callbacks.on_long_press_10s(s_ui.callbacks.user_ctx);
     }
@@ -56,6 +63,13 @@ static void hold_10s_cb(void *arg)
 
 static void screen_touch_cb(lv_event_t *e)
 {
+    if (lv_event_get_target(e) != s_ui.screen) {
+        return;
+    }
+    if ((s_ui.wifi_panel && !lv_obj_has_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN)) ||
+        (s_ui.pw_panel && !lv_obj_has_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN))) {
+        return;
+    }
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED) {
         s_ui.pressed = true;
@@ -79,8 +93,100 @@ static void screen_touch_cb(lv_event_t *e)
 static void setup_btn_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_ui.callbacks.on_long_press_10s) {
-        s_ui.callbacks.on_long_press_10s(s_ui.callbacks.user_ctx);
+    s_ui.pressed = false;
+    if (s_ui.hold_timer) {
+        esp_timer_stop(s_ui.hold_timer);
+    }
+    if (s_ui.pw_panel) {
+        lv_obj_add_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.wifi_panel) {
+        lv_obj_clear_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.wifi_list) {
+        lv_obj_clean(s_ui.wifi_list);
+        lv_list_add_text(s_ui.wifi_list, "Buscando redes Wi-Fi...");
+    }
+    if (s_ui.callbacks.on_wifi_scan_req) {
+        s_ui.callbacks.on_wifi_scan_req(s_ui.callbacks.user_ctx);
+    }
+}
+
+static void wifi_back_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_ui.wifi_panel) {
+        lv_obj_add_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.pw_panel) {
+        lv_obj_add_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void wifi_rescan_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_ui.callbacks.on_wifi_scan_req) {
+        s_ui.callbacks.on_wifi_scan_req(s_ui.callbacks.user_ctx);
+    }
+}
+
+static void wifi_ssid_click_cb(lv_event_t *e)
+{
+    const char *ssid = (const char *)lv_event_get_user_data(e);
+    if (!ssid || !ssid[0]) {
+        return;
+    }
+    snprintf(s_ui.selected_ssid, sizeof(s_ui.selected_ssid), "%s", ssid);
+    if (s_ui.pw_title) {
+        char title[64];
+        snprintf(title, sizeof(title), "Senha: %s", s_ui.selected_ssid);
+        lv_label_set_text(s_ui.pw_title, title);
+    }
+    if (s_ui.pw_input) {
+        lv_textarea_set_text(s_ui.pw_input, "");
+    }
+    if (s_ui.wifi_panel) {
+        lv_obj_add_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.pw_panel) {
+        lv_obj_clear_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void pw_cancel_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_ui.pw_panel) {
+        lv_obj_add_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.wifi_panel) {
+        lv_obj_clear_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void pw_connect_cb(lv_event_t *e)
+{
+    (void)e;
+    const char *pw = s_ui.pw_input ? lv_textarea_get_text(s_ui.pw_input) : "";
+    if (s_ui.pw_panel) {
+        lv_obj_add_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.wifi_panel) {
+        lv_obj_add_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.callbacks.on_wifi_connect) {
+        s_ui.callbacks.on_wifi_connect(s_ui.selected_ssid, pw ? pw : "", s_ui.callbacks.user_ctx);
+    }
+}
+
+static void kb_event_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_READY) {
+        pw_connect_cb(e);
+    } else if (code == LV_EVENT_CANCEL) {
+        pw_cancel_cb(e);
     }
 }
 
@@ -122,8 +228,8 @@ static void apply_eye_visuals(bool blink)
         if (phase == 1) look_x = -14;
         else if (phase == 3) look_x = 14;
     }
-    lv_obj_align(s_ui.eye_left, LV_ALIGN_CENTER, -76 + look_x, -26);
-    lv_obj_align(s_ui.eye_right, LV_ALIGN_CENTER, 76 + look_x, -26);
+    lv_obj_align(s_ui.eye_left, LV_ALIGN_CENTER, -76 + look_x, -36);
+    lv_obj_align(s_ui.eye_right, LV_ALIGN_CENTER, 76 + look_x, -36);
 }
 
 static void anim_timer_cb(lv_timer_t *timer)
@@ -149,6 +255,10 @@ static void on_display_cleanup(display_service_session_handle_t session, void *u
     s_ui.eye_right = NULL;
     s_ui.status_label = NULL;
     s_ui.sub_label = NULL;
+    s_ui.setup_btn = NULL;
+    s_ui.wifi_panel = NULL;
+    s_ui.wifi_list = NULL;
+    s_ui.pw_panel = NULL;
 }
 
 static void on_display_exit_request(display_service_session_handle_t session, void *user_ctx)
@@ -156,6 +266,90 @@ static void on_display_exit_request(display_service_session_handle_t session, vo
     (void)session;
     (void)user_ctx;
     ze_buddy_ui_stop();
+}
+
+static void build_wifi_panels(void)
+{
+    /* Painel 1: Lista de redes Wi-Fi */
+    s_ui.wifi_panel = lv_obj_create(s_ui.screen);
+    lv_obj_set_size(s_ui.wifi_panel, 460, 460);
+    lv_obj_center(s_ui.wifi_panel);
+    lv_obj_set_style_bg_color(s_ui.wifi_panel, lv_color_hex(0x0B0F17), 0);
+    lv_obj_set_style_border_color(s_ui.wifi_panel, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_border_width(s_ui.wifi_panel, 1, 0);
+    lv_obj_set_style_radius(s_ui.wifi_panel, 16, 0);
+    lv_obj_add_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *title = lv_label_create(s_ui.wifi_panel);
+    lv_label_set_text(title, "Escolher Wi-Fi");
+    lv_obj_set_style_text_color(title, lv_color_hex(0xE2E8F0), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 4, 4);
+
+    lv_obj_t *btn_scan = lv_button_create(s_ui.wifi_panel);
+    lv_obj_set_size(btn_scan, 100, 34);
+    lv_obj_align(btn_scan, LV_ALIGN_TOP_RIGHT, -90, 0);
+    lv_obj_add_event_cb(btn_scan, wifi_rescan_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *scan_lbl = lv_label_create(btn_scan);
+    lv_label_set_text(scan_lbl, "Atualizar");
+    lv_obj_center(scan_lbl);
+
+    lv_obj_t *btn_back = lv_button_create(s_ui.wifi_panel);
+    lv_obj_set_size(btn_back, 80, 34);
+    lv_obj_set_style_bg_color(btn_back, lv_color_hex(0x334155), 0);
+    lv_obj_align(btn_back, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_add_event_cb(btn_back, wifi_back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *back_lbl = lv_label_create(btn_back);
+    lv_label_set_text(back_lbl, "Voltar");
+    lv_obj_center(back_lbl);
+
+    s_ui.wifi_list = lv_list_create(s_ui.wifi_panel);
+    lv_obj_set_size(s_ui.wifi_list, 424, 376);
+    lv_obj_align(s_ui.wifi_list, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(s_ui.wifi_list, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_border_color(s_ui.wifi_list, lv_color_hex(0x1E293B), 0);
+
+    /* Painel 2: Senha + Teclado */
+    s_ui.pw_panel = lv_obj_create(s_ui.screen);
+    lv_obj_set_size(s_ui.pw_panel, 468, 468);
+    lv_obj_center(s_ui.pw_panel);
+    lv_obj_set_style_bg_color(s_ui.pw_panel, lv_color_hex(0x0B0F17), 0);
+    lv_obj_set_style_border_color(s_ui.pw_panel, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_radius(s_ui.pw_panel, 16, 0);
+    lv_obj_add_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+
+    s_ui.pw_title = lv_label_create(s_ui.pw_panel);
+    lv_label_set_text(s_ui.pw_title, "Senha Wi-Fi");
+    lv_obj_set_style_text_color(s_ui.pw_title, lv_color_hex(0xE2E8F0), 0);
+    lv_obj_align(s_ui.pw_title, LV_ALIGN_TOP_LEFT, 4, 4);
+
+    lv_obj_t *btn_conn = lv_button_create(s_ui.pw_panel);
+    lv_obj_set_size(btn_conn, 96, 34);
+    lv_obj_align(btn_conn, LV_ALIGN_TOP_RIGHT, -86, 0);
+    lv_obj_add_event_cb(btn_conn, pw_connect_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *conn_lbl = lv_label_create(btn_conn);
+    lv_label_set_text(conn_lbl, "Conectar");
+    lv_obj_center(conn_lbl);
+
+    lv_obj_t *btn_cancel = lv_button_create(s_ui.pw_panel);
+    lv_obj_set_size(btn_cancel, 78, 34);
+    lv_obj_set_style_bg_color(btn_cancel, lv_color_hex(0x334155), 0);
+    lv_obj_align(btn_cancel, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_add_event_cb(btn_cancel, pw_cancel_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *can_lbl = lv_label_create(btn_cancel);
+    lv_label_set_text(can_lbl, "Voltar");
+    lv_obj_center(can_lbl);
+
+    s_ui.pw_input = lv_textarea_create(s_ui.pw_panel);
+    lv_obj_set_size(s_ui.pw_input, 434, 48);
+    lv_obj_align(s_ui.pw_input, LV_ALIGN_TOP_MID, 0, 48);
+    lv_textarea_set_one_line(s_ui.pw_input, true);
+    lv_textarea_set_placeholder_text(s_ui.pw_input, "Digite a senha do Wi-Fi...");
+
+    s_ui.kb = lv_keyboard_create(s_ui.pw_panel);
+    lv_obj_set_size(s_ui.kb, 444, 290);
+    lv_obj_align(s_ui.kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_textarea(s_ui.kb, s_ui.pw_input);
+    lv_obj_add_event_cb(s_ui.kb, kb_event_cb, LV_EVENT_ALL, NULL);
 }
 
 esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
@@ -238,12 +432,14 @@ esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
     lv_obj_clear_flag(s_ui.setup_btn, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(s_ui.setup_btn, setup_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *btn_lbl = lv_label_create(s_ui.setup_btn);
-    lv_label_set_text(btn_lbl, "Configurar Wi-Fi / Ajustes");
+    lv_label_set_text(btn_lbl, "Configurar Wi-Fi");
     lv_obj_set_style_text_color(btn_lbl, lv_color_hex(0xE2E8F0), 0);
     lv_obj_center(btn_lbl);
     if (s_ui.state != ZE_BUDDY_UI_CONNECTING) {
         lv_obj_add_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
     }
+
+    build_wifi_panels();
 
     s_ui.active = true;
     apply_eye_visuals(false);
@@ -294,6 +490,55 @@ void ze_buddy_ui_set_state(ze_buddy_ui_state_t state, const char *subtitle)
                 lv_obj_clear_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
             } else {
                 lv_obj_add_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        display_service_session_unlock(s_ui.session);
+    }
+}
+
+void ze_buddy_ui_open_wifi_setup(void)
+{
+    if (!s_ui.active || !s_ui.session) {
+        return;
+    }
+    if (display_service_session_lock(s_ui.session) == ESP_OK) {
+        if (s_ui.pw_panel) {
+            lv_obj_add_flag(s_ui.pw_panel, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_ui.wifi_panel) {
+            lv_obj_clear_flag(s_ui.wifi_panel, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_ui.wifi_list) {
+            lv_obj_clean(s_ui.wifi_list);
+            lv_list_add_text(s_ui.wifi_list, "Buscando redes Wi-Fi...");
+        }
+        display_service_session_unlock(s_ui.session);
+    }
+    if (s_ui.callbacks.on_wifi_scan_req) {
+        s_ui.callbacks.on_wifi_scan_req(s_ui.callbacks.user_ctx);
+    }
+}
+
+void ze_buddy_ui_show_wifi_list(const char (*ssids)[33], const int8_t *rssis, size_t count)
+{
+    if (!s_ui.active || !s_ui.session || !s_ui.wifi_list) {
+        return;
+    }
+    static char s_ssid_pool[20][33];
+    if (display_service_session_lock(s_ui.session) == ESP_OK) {
+        lv_obj_clean(s_ui.wifi_list);
+        if (count == 0) {
+            lv_list_add_text(s_ui.wifi_list, "Nenhuma rede encontrada.");
+        } else {
+            size_t n = count > 20 ? 20 : count;
+            for (size_t i = 0; i < n; i++) {
+                snprintf(s_ssid_pool[i], sizeof(s_ssid_pool[i]), "%s", ssids[i]);
+                char label[64];
+                snprintf(label, sizeof(label), "%s  (%d dBm)", s_ssid_pool[i], (int)rssis[i]);
+                lv_obj_t *btn = lv_list_add_button(s_ui.wifi_list, LV_SYMBOL_WIFI, label);
+                lv_obj_set_style_bg_color(btn, lv_color_hex(0x1E293B), 0);
+                lv_obj_set_style_text_color(btn, lv_color_hex(0xE2E8F0), 0);
+                lv_obj_add_event_cb(btn, wifi_ssid_click_cb, LV_EVENT_CLICKED, s_ssid_pool[i]);
             }
         }
         display_service_session_unlock(s_ui.session);

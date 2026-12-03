@@ -43,6 +43,7 @@
 #include "mosaico_camera_service.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_lcd_touch_mux.h"
@@ -112,6 +113,133 @@ _Static_assert((int)REGION_SERVICE_AREA_UNKNOWN == (int)MOSAIC_SETUP_REGION_UNKN
                (int)REGION_SERVICE_AREA_INTERNATIONAL == (int)MOSAIC_SETUP_REGION_INTERNATIONAL,
                "Setup Center region mismatch");
 
+static volatile bool s_voice_capturing;
+static audio_mixer_track_handle_t s_tts_track;
+
+static void voice_capture_task(void *arg)
+{
+    (void)arg;
+    audio_capture_handle_t cap = NULL;
+    if (audio_hub_get_capture(&cap) != ESP_OK || cap == NULL) {
+        s_voice_capturing = false;
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Microfone indisponivel");
+        vTaskDelete(NULL);
+        return;
+    }
+    audio_capture_sub_format_t fmt = { .sample_rate = 16000, .channels = 1, .bits = 16 };
+    audio_capture_sub_handle_t sub = NULL;
+    if (audio_capture_open_subscriber(cap, AUDIO_CAPTURE_SUB_APP, &fmt, "ze_voice", &sub) != ESP_OK || !sub) {
+        s_voice_capturing = false;
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Erro ao abrir mic");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    audio_capture_sub_flush(sub);
+    vps_bridge_send_audio_start(16000);
+    uint8_t buf[1024];
+    int64_t start_us = esp_timer_get_time();
+    while (s_voice_capturing && (esp_timer_get_time() - start_us) < 6000000LL) {
+        size_t n = audio_capture_sub_read(sub, buf, sizeof(buf), 100);
+        if (n > 0) {
+            vps_bridge_send_audio_chunk(buf, n);
+        }
+    }
+    s_voice_capturing = false;
+    audio_capture_close_subscriber(sub);
+    ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Pensando...");
+    vps_bridge_send_audio_end();
+    vTaskDelete(NULL);
+}
+
+static void main_on_tts_pcm(const uint8_t *pcm, size_t len, bool is_start, bool is_end, void *user_ctx)
+{
+    (void)user_ctx;
+    if (is_start) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_SPEAKING, "Falando...");
+        audio_mixer_handle_t mixer = NULL;
+        if (audio_hub_get_mixer(&mixer) == ESP_OK && mixer && !s_tts_track) {
+            (void)audio_mixer_open_track(mixer, AUDIO_MIXER_TRACK_APP, "ze_tts", &s_tts_track);
+        }
+    } else if (is_end) {
+        if (s_tts_track) {
+            audio_mixer_close_track(s_tts_track);
+            s_tts_track = NULL;
+        }
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Online · Toque para falar");
+    } else if (s_tts_track && pcm && len > 0) {
+        audio_mixer_track_write(s_tts_track, pcm, len);
+    }
+}
+
+static void wifi_scan_async_task(void *arg)
+{
+    (void)arg;
+    wifi_manager_scan_record_t recs[20];
+    uint16_t count = 0;
+    if (wifi_manager_scan_aps(recs, 20, &count) == ESP_OK) {
+        char ssids[20][33];
+        int8_t rssis[20];
+        for (uint16_t i = 0; i < count; i++) {
+            snprintf(ssids[i], sizeof(ssids[i]), "%s", recs[i].ssid);
+            rssis[i] = recs[i].rssi;
+        }
+        ze_buddy_ui_show_wifi_list(ssids, rssis, count);
+    } else {
+        ze_buddy_ui_show_wifi_list(NULL, NULL, 0);
+    }
+    vTaskDelete(NULL);
+}
+
+static void main_on_wifi_scan_req(void *user_ctx)
+{
+    (void)user_ctx;
+    xTaskCreate(wifi_scan_async_task, "ze_wifi_scan", 4096, NULL, 4, NULL);
+}
+
+static void main_on_vps_pair_event(const char *code, bool paired, void *user_ctx);
+
+static void main_on_wifi_event(const wifi_manager_event_t *event, void *user_ctx)
+{
+    (void)user_ctx;
+    if (!event || !event->sta_connected) {
+        return;
+    }
+    static bool s_started_after_wifi = false;
+    if (s_started_after_wifi) {
+        return;
+    }
+    s_started_after_wifi = true;
+    app_config_t cfg;
+    if (app_config_load(&cfg) == ESP_OK && cfg.vps_ws_url[0]) {
+        if (cfg.vps_auth_token[0]) {
+            ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Conectando à VPS...");
+            vps_bridge_start(&cfg);
+        } else {
+            ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Gerando codigo de pareamento...");
+            vps_bridge_start_pairing(&cfg, main_on_vps_pair_event, NULL);
+        }
+    }
+}
+
+static void main_on_wifi_connect(const char *ssid, const char *password, void *user_ctx)
+{
+    (void)user_ctx;
+    app_config_t cfg;
+    if (app_config_load(&cfg) == ESP_OK) {
+        snprintf(cfg.wifi_ssid, sizeof(cfg.wifi_ssid), "%s", ssid ? ssid : "");
+        snprintf(cfg.wifi_password, sizeof(cfg.wifi_password), "%s", password ? password : "");
+        app_config_save(&cfg);
+    }
+    ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Conectando no Wi-Fi...");
+    wifi_manager_register_event_callback(main_on_wifi_event, NULL);
+    wifi_manager_config_t wcfg = {
+        .sta_ssid = ssid,
+        .sta_password = password,
+    };
+    wifi_manager_apply_sta_config(&wcfg);
+}
+
 static void main_on_vps_conn_changed(bool connected, void *user_ctx)
 {
     (void)user_ctx;
@@ -125,7 +253,17 @@ static void main_on_vps_conn_changed(bool connected, void *user_ctx)
 static void main_on_eyes_tap(void *user_ctx)
 {
     (void)user_ctx;
-    ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, "Ouvindo...");
+    if (!vps_bridge_is_connected()) {
+        ze_buddy_ui_open_wifi_setup();
+        return;
+    }
+    if (s_voice_capturing) {
+        s_voice_capturing = false;
+    } else {
+        s_voice_capturing = true;
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, "Ouvindo... (toque p/ enviar)");
+        xTaskCreate(voice_capture_task, "ze_voice_cap", 4096, NULL, 5, NULL);
+    }
 }
 
 static void open_settings_async_task(void *arg)
@@ -1333,12 +1471,15 @@ void app_main(void)
     const vps_bridge_callbacks_t vps_cbs = {
         .on_tool_call = main_on_vps_tool_call,
         .on_connection_changed = main_on_vps_conn_changed,
+        .on_tts_pcm = main_on_tts_pcm,
     };
     ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_init(&vps_cbs));
 
     const ze_buddy_ui_callbacks_t eyes_cbs = {
         .on_tap = main_on_eyes_tap,
         .on_long_press_10s = main_on_eyes_long_press_10s,
+        .on_wifi_scan_req = main_on_wifi_scan_req,
+        .on_wifi_connect = main_on_wifi_connect,
     };
     ESP_ERROR_CHECK_WITHOUT_ABORT(ze_buddy_ui_start(&eyes_cbs));
 
@@ -1352,13 +1493,8 @@ void app_main(void)
         ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Gerando codigo de pareamento...");
         ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_start_pairing(s_config, main_on_vps_pair_event, NULL));
     } else {
-        wifi_manager_status_t wstatus = {0};
-        wifi_manager_get_status(&wstatus);
-        char setup_msg[96];
-        snprintf(setup_msg, sizeof(setup_msg),
-                 "Conecte no Wi-Fi\nToque abaixo para configurar");
-        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, setup_msg);
-        ESP_LOGI(TAG, "Aguardando config Wi-Fi (AP: %s)", wstatus.ap_ssid);
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Escolha sua rede Wi-Fi");
+        ze_buddy_ui_open_wifi_setup();
     }
 
 #if APP_ENABLE_MEM_LOG

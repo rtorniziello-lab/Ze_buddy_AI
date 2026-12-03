@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 from fastapi import WebSocket
 
 from .config import ConfigStore, ServerSettings
@@ -235,15 +236,49 @@ class DeviceHub:
                 transcript = await transcribe_audio(
                     self._settings, pcm_bytes, sample_rate=dev.audio_sample_rate
                 )
-                if transcript:
-                    self._db.add_message(dev.device_id, "user", transcript, source="voice")
                 await dev.websocket.send_text(
                     json.dumps({"type": "stt_result", "text": transcript}, ensure_ascii=False)
                 )
+                if not transcript:
+                    return
+                self._db.add_message(dev.device_id, "user", transcript, source="voice")
+
+                cfg = self._config_store.get()
+                llm_url = (cfg.llm_base_url or self._settings.llm_base_url).rstrip("/")
+                llm_key = cfg.llm_api_key or self._settings.llm_api_key or "ollama"
+                llm_model = cfg.llm_model or self._settings.llm_model
+                reply_text = ""
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    llm_resp = await client.post(
+                        f"{llm_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {llm_key}", "Content-Type": "application/json"},
+                        json={
+                            "model": llm_model,
+                            "messages": [
+                                {"role": "system", "content": cfg.system_prompt},
+                                {"role": "user", "content": transcript},
+                            ],
+                        },
+                    )
+                    llm_resp.raise_for_status()
+                    choices = llm_resp.json().get("choices", [])
+                    if choices:
+                        reply_text = str(choices[0].get("message", {}).get("content", "")).strip()
+
+                if reply_text:
+                    self._db.add_message(dev.device_id, "assistant", reply_text, source="voice")
+                    audio_bytes = await synthesize_speech(
+                        self._settings, text=reply_text, voice=cfg.tts_voice, response_format="pcm"
+                    )
+                    chunk_size = 4096
+                    await dev.websocket.send_text(json.dumps({"type": "tts_start", "sample_rate": 16000}))
+                    for i in range(0, len(audio_bytes), chunk_size):
+                        await dev.websocket.send_bytes(audio_bytes[i : i + chunk_size])
+                    await dev.websocket.send_text(json.dumps({"type": "tts_end"}))
             except Exception as exc:
-                logger.exception("Erro no STT para %s", dev.device_id)
+                logger.exception("Erro no pipeline voz/LLM para %s", dev.device_id)
                 await dev.websocket.send_text(
-                    json.dumps({"type": "error", "message": f"STT error: {exc}"})
+                    json.dumps({"type": "error", "message": f"Voice pipeline error: {exc}"})
                 )
             return
 
@@ -254,9 +289,11 @@ class DeviceHub:
             self._db.add_message(dev.device_id, "assistant", text, source="voice")
             voice = msg.get("voice") or self._config_store.get().tts_voice
             try:
-                audio_bytes = await synthesize_speech(self._settings, text=text, voice=voice)
+                audio_bytes = await synthesize_speech(
+                    self._settings, text=text, voice=voice, response_format="pcm"
+                )
                 chunk_size = 4096
-                await dev.websocket.send_text(json.dumps({"type": "tts_start", "sample_rate": 24000}))
+                await dev.websocket.send_text(json.dumps({"type": "tts_start", "sample_rate": 16000}))
                 for i in range(0, len(audio_bytes), chunk_size):
                     await dev.websocket.send_bytes(audio_bytes[i : i + chunk_size])
                 await dev.websocket.send_text(json.dumps({"type": "tts_end"}))

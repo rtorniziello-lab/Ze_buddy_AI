@@ -177,7 +177,16 @@ static void wifi_scan_async_task(void *arg)
     (void)arg;
     wifi_manager_scan_record_t recs[20];
     uint16_t count = 0;
-    if (wifi_manager_scan_aps(recs, 20, &count) == ESP_OK) {
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < 6; attempt++) {
+        count = 0;
+        err = wifi_manager_scan_aps(recs, 20, &count);
+        if (err == ESP_OK && count > 0) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    if (err == ESP_OK && count > 0) {
         char ssids[20][33];
         int8_t rssis[20];
         for (uint16_t i = 0; i < count; i++) {

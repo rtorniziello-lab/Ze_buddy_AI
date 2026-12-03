@@ -306,6 +306,7 @@ static void build_wifi_panels(void)
     lv_obj_set_size(s_ui.wifi_list, 424, 376);
     lv_obj_align(s_ui.wifi_list, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_color(s_ui.wifi_list, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(s_ui.wifi_list, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(s_ui.wifi_list, lv_color_hex(0x1E293B), 0);
 
     /* Painel 2: Senha + Teclado */

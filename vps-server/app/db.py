@@ -299,3 +299,10 @@ class Database:
                 (device_id,),
             ).fetchone()
             return bool(row and row["token_hash"] == token_hash)
+
+    def list_paired_devices(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT device_id, agent_id, created_at FROM paired_devices ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]

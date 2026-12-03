@@ -4,6 +4,7 @@ let activeDeviceId = "esp-mosaico-1";
 let agentsCache = [];
 let configCache = {};
 let devicesCache = [];
+let pairedDevicesCache = [];
 let editingAgentId = null;
 
 function showToast(msg, isError = false) {
@@ -49,6 +50,17 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
 }
 
+function countAgentDevices(agentId) {
+  const ids = new Set();
+  for (const p of pairedDevicesCache) {
+    if (p.agent_id === agentId) ids.add(p.device_id);
+  }
+  for (const d of devicesCache) {
+    if (d.agent_id === agentId) ids.add(d.device_id);
+  }
+  return ids.size;
+}
+
 function renderAgents() {
   const q = ($("agent-search").value || "").toLowerCase();
   const filtered = agentsCache.filter(
@@ -56,8 +68,9 @@ function renderAgents() {
   );
   $("agents-count").textContent = `${filtered.length} agent${filtered.length === 1 ? "" : "s"}`;
   $("agents-grid").innerHTML = filtered
-    .map(
-      (a) => `
+    .map((a) => {
+      const devCount = countAgentDevices(a.id);
+      return `
       <div class="card agent-card">
         <div class="row-between">
           <div class="row-actions">
@@ -71,15 +84,15 @@ function renderAgents() {
         <div class="agent-meta">
           <div><div class="muted">Role</div><div>${a.voice_id}</div></div>
           <div><div class="muted">Model</div><div>${a.llm_model || configCache.llm_model || "-"}</div></div>
-          <div><div class="muted">Devices</div><div>${devicesCache.length}</div></div>
+          <div><div class="muted">Devices</div><div>${devCount}</div></div>
         </div>
         <div class="row-actions">
           <button class="btn secondary" data-cfg-agent="${a.id}" type="button">Configure</button>
           <button class="btn ghost" data-go-tab="memory" type="button">History</button>
-          <button class="btn ghost" data-go-tab="control" type="button">Devices (${devicesCache.length})</button>
+          <button class="btn ghost" data-go-tab="control" type="button">Devices (${devCount})</button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 
   document.querySelectorAll("[data-cfg-agent]").forEach((btn) =>
@@ -117,12 +130,22 @@ function openAgentModal(agentId) {
   $("ag-mcp-servers").value = JSON.stringify(configCache.upstream_mcp_servers || [], null, 2);
   $("ag-device-tools").textContent =
     devicesCache[0]?.tools?.join(", ") || "Nenhuma placa conectada no momento";
+  const delBtn = $("btn-delete-agent");
+  if (editingAgentId) {
+    delBtn.classList.remove("hidden");
+    delBtn.disabled = agentsCache.length <= 1;
+    delBtn.title =
+      agentsCache.length <= 1 ? "Mantenha pelo menos 1 agente ativo." : "Excluir este agente";
+  } else {
+    delBtn.classList.add("hidden");
+  }
   $("agent-modal").classList.remove("hidden");
 }
 
 async function loadDevices() {
-  const { devices } = await api("/api/devices");
+  const { devices, paired_devices } = await api("/api/devices");
   devicesCache = devices || [];
+  pairedDevicesCache = paired_devices || [];
   const pill = $("header-device-pill");
   const info = $("device-info");
   if (!devicesCache.length) {
@@ -267,6 +290,23 @@ $("pair-form").addEventListener("submit", async (e) => {
 });
 $("modal-close").addEventListener("click", () => $("agent-modal").classList.add("hidden"));
 $("modal-cancel").addEventListener("click", () => $("agent-modal").classList.add("hidden"));
+$("btn-delete-agent").addEventListener("click", async () => {
+  if (!editingAgentId) return;
+  if (agentsCache.length <= 1) {
+    showToast("Não é possível excluir o único agente ativo.", true);
+    return;
+  }
+  const name = ($("ag-name").value || editingAgentId).trim();
+  if (!confirm(`Excluir o agente "${name}"? Esta ação não pode ser desfeita.`)) return;
+  try {
+    await api(`/api/agents/${encodeURIComponent(editingAgentId)}`, { method: "DELETE" });
+    $("agent-modal").classList.add("hidden");
+    showToast(`Agente "${name}" excluído.`);
+    await loadConfigAndAgents();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
 
 document.querySelectorAll(".nav-pill").forEach((btn) =>
   btn.addEventListener("click", () => switchTab(btn.dataset.tab))

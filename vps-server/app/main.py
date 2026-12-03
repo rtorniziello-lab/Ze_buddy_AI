@@ -206,8 +206,13 @@ async def me(actor: str = Depends(require_admin_or_bearer)) -> dict[str, Any]:
 
 @app.get("/api/devices", dependencies=[Depends(require_admin_or_bearer)])
 async def list_devices() -> dict[str, Any]:
-    """Lista placas ESP-Mosaico conectadas."""
-    return {"devices": hub.list_devices()}
+    """Lista placas ESP-Mosaico conectadas e pareamentos salvos."""
+    paired = db.list_paired_devices()
+    agent_by_dev = {p["device_id"]: p["agent_id"] for p in paired}
+    devices = hub.list_devices()
+    for d in devices:
+        d["agent_id"] = agent_by_dev.get(d["device_id"], "")
+    return {"devices": devices, "paired_devices": paired}
 
 
 @app.post("/api/devices/action", dependencies=[Depends(require_admin_or_bearer)])
@@ -308,7 +313,13 @@ async def create_or_update_agent(body: dict[str, Any] = Body(...)) -> dict[str, 
 
 @app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_admin_or_bearer)])
 async def delete_agent(agent_id: str) -> dict[str, Any]:
-    """Remove um agente pelo ID."""
+    """Remove um agente pelo ID, garantindo pelo menos 1 agente ativo."""
+    agents = db.list_agents()
+    if len(agents) <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Não é possível excluir o único agente ativo.",
+        )
     db.delete_agent(agent_id)
     return {"deleted": agent_id}
 

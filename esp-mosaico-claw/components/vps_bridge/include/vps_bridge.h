@@ -33,11 +33,15 @@ typedef esp_err_t (*vps_bridge_tool_cb_t)(
 /** Callback executado quando a VPS envia uma atualização de config. */
 typedef void (*vps_bridge_config_cb_t)(const app_config_t *new_cfg, void *user_ctx);
 
+/** Callback executado quando o WebSocket conecta ou desconecta da VPS. */
+typedef void (*vps_bridge_conn_cb_t)(bool connected, void *user_ctx);
+
 typedef struct {
     vps_bridge_stt_cb_t on_stt;
     vps_bridge_tts_pcm_cb_t on_tts_pcm;
     vps_bridge_tool_cb_t on_tool_call;
     vps_bridge_config_cb_t on_config_updated;
+    vps_bridge_conn_cb_t on_connection_changed;
     void *user_ctx;
 } vps_bridge_callbacks_t;
 

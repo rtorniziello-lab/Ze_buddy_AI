@@ -23,5 +23,6 @@ idf_component_register(
         weather_service
         gmf_core
         vps_bridge
+        ze_buddy_ui
         espressif__cjson
 )

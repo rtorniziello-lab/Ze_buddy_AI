@@ -59,6 +59,7 @@
 #include "cJSON.h"
 #include "claw_endpoint.h"
 #include "vps_bridge.h"
+#include "ze_buddy_ui.h"
 #include "region_service.h"
 #include "trial_provider.h"
 #include "cap_system_platform.h"
@@ -110,6 +111,29 @@ _Static_assert((int)REGION_SERVICE_AREA_UNKNOWN == (int)MOSAIC_SETUP_REGION_UNKN
                (int)REGION_SERVICE_AREA_MAINLAND == (int)MOSAIC_SETUP_REGION_MAINLAND &&
                (int)REGION_SERVICE_AREA_INTERNATIONAL == (int)MOSAIC_SETUP_REGION_INTERNATIONAL,
                "Setup Center region mismatch");
+
+static void main_on_vps_conn_changed(bool connected, void *user_ctx)
+{
+    (void)user_ctx;
+    if (connected) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Online · Toque para falar");
+    } else {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Reconectando à VPS...");
+    }
+}
+
+static void main_on_eyes_tap(void *user_ctx)
+{
+    (void)user_ctx;
+    ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, "Ouvindo...");
+}
+
+static void main_on_eyes_long_press_10s(void *user_ctx)
+{
+    (void)user_ctx;
+    ze_buddy_ui_stop();
+    (void)mosaic_ui_open_settings();
+}
 
 static esp_err_t main_on_vps_tool_call(
     const char *tool_name,
@@ -1083,9 +1107,6 @@ void app_main(void)
     main_restore_display_rotation();
     main_restore_display_brightness();
     ESP_ERROR_CHECK(mosaic_ui_start());
-    if (strcmp(s_config->ui_mode, "xiaozhi") == 0) {
-        (void)mosaic_ui_open_ai_create();
-    }
 #endif
 
     if (!APP_ENABLE_CLAW_TASKS) {
@@ -1291,9 +1312,23 @@ void app_main(void)
 
     const vps_bridge_callbacks_t vps_cbs = {
         .on_tool_call = main_on_vps_tool_call,
+        .on_connection_changed = main_on_vps_conn_changed,
     };
     ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_init(&vps_cbs));
-    ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_start(s_config));
+
+    const bool has_wifi = (s_config->wifi_ssid[0] != '\0');
+    const bool has_vps = (s_config->vps_ws_url[0] != '\0');
+    if (has_wifi && has_vps) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_start(s_config));
+        const ze_buddy_ui_callbacks_t eyes_cbs = {
+            .on_tap = main_on_eyes_tap,
+            .on_long_press_10s = main_on_eyes_long_press_10s,
+        };
+        ESP_ERROR_CHECK_WITHOUT_ABORT(ze_buddy_ui_start(&eyes_cbs));
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi ou VPS não configurados — abrindo setup_center");
+        (void)mosaic_ui_open_app("setup_center");
+    }
 
 #if APP_ENABLE_MEM_LOG
     xTaskCreate(memory_monitor_task, "mem_mon", 4096, NULL, 1, NULL);

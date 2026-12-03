@@ -296,12 +296,18 @@ static void ws_event_handler(void *handler_args, esp_event_base_t base, int32_t 
         cJSON_AddItemToObject(hello, "config", build_sync_config_json(&s_ctx.cfg));
         send_json_obj(hello);
         cJSON_Delete(hello);
+        if (s_ctx.callbacks.on_connection_changed) {
+            s_ctx.callbacks.on_connection_changed(true, s_ctx.callbacks.user_ctx);
+        }
         break;
     }
     case WEBSOCKET_EVENT_DISCONNECTED:
         s_ctx.connected = false;
         s_ctx.tts_streaming = false;
         ESP_LOGW(TAG, "Desconectado da VPS");
+        if (s_ctx.callbacks.on_connection_changed) {
+            s_ctx.callbacks.on_connection_changed(false, s_ctx.callbacks.user_ctx);
+        }
         break;
     case WEBSOCKET_EVENT_DATA:
         if (data->op_code == 0x2) {

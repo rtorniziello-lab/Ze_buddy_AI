@@ -1,9 +1,11 @@
-"""Pipeline de voz (STT e TTS) via endpoints compatíveis com OpenAI."""
+"""Pipeline de voz (STT e TTS: Edge-TTS pt-BR-AntonioNeural + OpenAI-compatible)."""
 
 from __future__ import annotations
 
 import io
 import struct
+
+import edge_tts
 import httpx
 
 from .config import ServerSettings
@@ -53,13 +55,28 @@ async def transcribe_audio(
         return str(payload.get("text", "")).strip()
 
 
+async def synthesize_speech_edge(text: str, voice: str = "pt-BR-AntonioNeural") -> bytes:
+    """Sintetiza voz neural via Edge-TTS (ex: pt-BR-AntonioNeural, mesma voz do Xiaozhi)."""
+    communicate = edge_tts.Communicate(text, voice=voice)
+    buf = bytearray()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            buf.extend(chunk["data"])
+    return bytes(buf)
+
+
 async def synthesize_speech(
     settings: ServerSettings,
     text: str,
     voice: str | None = None,
+    provider: str = "edge",
     response_format: str = "pcm",
 ) -> bytes:
-    """Gera áudio TTS via /audio/speech."""
+    """Gera áudio TTS via Edge-TTS (padrão pt-BR-AntonioNeural) ou endpoint OpenAI-compatible."""
+    selected_voice = voice or settings.tts_voice or "pt-BR-AntonioNeural"
+    if provider == "edge" or selected_voice.endswith("Neural"):
+        return await synthesize_speech_edge(text, voice=selected_voice)
+
     url = f"{settings.tts_base_url.rstrip('/')}/audio/speech"
     headers = {
         "Authorization": f"Bearer {settings.tts_api_key}",
@@ -68,7 +85,7 @@ async def synthesize_speech(
     body = {
         "model": settings.tts_model,
         "input": text,
-        "voice": voice or settings.tts_voice,
+        "voice": selected_voice,
         "response_format": response_format,
     }
     async with httpx.AsyncClient(timeout=30.0) as client:

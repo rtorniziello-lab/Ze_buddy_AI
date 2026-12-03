@@ -74,6 +74,20 @@ class Database:
                     status TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS agents (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    language TEXT NOT NULL DEFAULT 'pt-BR',
+                    voice_provider TEXT NOT NULL DEFAULT 'edge',
+                    voice_id TEXT NOT NULL DEFAULT 'pt-BR-AntonioNeural',
+                    role_prompt TEXT NOT NULL,
+                    llm_provider TEXT NOT NULL DEFAULT 'openai_compatible',
+                    llm_base_url TEXT NOT NULL DEFAULT '',
+                    llm_model TEXT NOT NULL DEFAULT '',
+                    wake_word_enabled INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL
+                );
                 """
             )
 
@@ -169,3 +183,45 @@ class Database:
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM agents ORDER BY updated_at DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_agent(self, agent: dict[str, Any]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agents (id, name, language, voice_provider, voice_id, role_prompt, llm_provider, llm_base_url, llm_model, wake_word_enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    language = excluded.language,
+                    voice_provider = excluded.voice_provider,
+                    voice_id = excluded.voice_id,
+                    role_prompt = excluded.role_prompt,
+                    llm_provider = excluded.llm_provider,
+                    llm_base_url = excluded.llm_base_url,
+                    llm_model = excluded.llm_model,
+                    wake_word_enabled = excluded.wake_word_enabled,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    agent["id"],
+                    agent["name"],
+                    agent.get("language", "pt-BR"),
+                    agent.get("voice_provider", "edge"),
+                    agent.get("voice_id", "pt-BR-AntonioNeural"),
+                    agent.get("role_prompt", ""),
+                    agent.get("llm_provider", "openai_compatible"),
+                    agent.get("llm_base_url", ""),
+                    agent.get("llm_model", ""),
+                    1 if agent.get("wake_word_enabled", True) else 0,
+                    int(time.time()),
+                ),
+            )
+
+    def delete_agent(self, agent_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))

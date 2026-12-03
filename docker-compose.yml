@@ -21,10 +21,18 @@ services:
       - TTS_BASE_URL=${TTS_BASE_URL:-http://localhost:8002/v1}
       - TTS_API_KEY=${TTS_API_KEY:-}
       - TTS_MODEL=${TTS_MODEL:-tts-1}
-      - TTS_VOICE=${TTS_VOICE:-alloy}
+      - TTS_VOICE=${TTS_VOICE:-pt-BR-AntonioNeural}
       - DATA_DIR=/app/data
     volumes:
       - zebuddy_data:/app/data
 
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+
 volumes:
   zebuddy_data:
+  ollama_data:

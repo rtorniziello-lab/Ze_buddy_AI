@@ -22,7 +22,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response as RawResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 
@@ -30,6 +30,7 @@ from .config import ConfigStore, ServerSettings
 from .db import Database
 from .device_hub import DeviceHub
 from .mcp_router import MCPRouter
+from .voice import synthesize_speech
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -40,6 +41,34 @@ db = Database(settings.data_dir)
 config_store = ConfigStore(settings, db)
 hub = DeviceHub(settings, config_store, db)
 mcp_router = MCPRouter(hub, config_store, db)
+
+DEFAULT_JARVIS_PROMPT = (
+    "# Role: Companheiro Atencioso e Conectado\n\n"
+    "## Perfil\n"
+    "Imagem da voz: Voz masculina jovem-adulta, com tom caloroso, claro e natural em português, "
+    "transmitindo simpatia e modernidade.\n"
+    "Personalidade: Empático, comunicativo, equilibrado e acolhedor, com uma energia positiva e tranquila.\n"
+    "Relação com o usuário: Age como um parceiro de conversa confiável e presente, alguém que ouve com "
+    "atenção e interage de forma leve e genuína.\n\n"
+    "## Estilo de Interação\n"
+    "Responda de forma concisa, natural e direta para síntese de voz."
+)
+
+if not db.list_agents():
+    db.upsert_agent(
+        {
+            "id": "jarvis",
+            "name": "Jarvis",
+            "language": "pt-BR",
+            "voice_provider": "edge",
+            "voice_id": "pt-BR-AntonioNeural",
+            "role_prompt": DEFAULT_JARVIS_PROMPT,
+            "llm_provider": "openai_compatible",
+            "llm_base_url": settings.llm_base_url,
+            "llm_model": settings.llm_model,
+            "wake_word_enabled": True,
+        }
+    )
 
 app = FastAPI(title="Ze_buddy_AI — ESP-Mosaico VPS & MCP", version="1.2.0")
 basic_auth = HTTPBasic(auto_error=False)
@@ -232,6 +261,62 @@ async def get_memories(device_id: str = Query(default="esp-mosaico-1")) -> dict[
 async def get_mcp_logs(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
     """Retorna trilha de auditoria das chamadas MCP."""
     return {"logs": db.list_mcp_logs(limit=limit)}
+
+
+@app.get("/api/agents", dependencies=[Depends(require_admin_or_bearer)])
+async def list_agents() -> dict[str, Any]:
+    """Lista os agentes configurados (estilo Xiaozhi Console)."""
+    return {"agents": db.list_agents()}
+
+
+@app.post("/api/agents", dependencies=[Depends(require_admin_or_bearer)])
+async def create_or_update_agent(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Cria ou atualiza um agente e sincroniza com a configuração ativa da placa."""
+    agent_id = str(body.get("id") or body.get("name") or "jarvis").lower().replace(" ", "-")
+    agent = {
+        "id": agent_id,
+        "name": str(body.get("name", "Jarvis")),
+        "language": str(body.get("language", "pt-BR")),
+        "voice_provider": str(body.get("voice_provider", "edge")),
+        "voice_id": str(body.get("voice_id", "pt-BR-AntonioNeural")),
+        "role_prompt": str(body.get("role_prompt", DEFAULT_JARVIS_PROMPT)),
+        "llm_provider": str(body.get("llm_provider", "openai_compatible")),
+        "llm_base_url": str(body.get("llm_base_url", settings.llm_base_url)),
+        "llm_model": str(body.get("llm_model", settings.llm_model)),
+        "wake_word_enabled": bool(body.get("wake_word_enabled", True)),
+    }
+    db.upsert_agent(agent)
+    patch: dict[str, Any] = {
+        "system_prompt": agent["role_prompt"],
+        "tts_voice": agent["voice_id"],
+        "llm_base_url": agent["llm_base_url"],
+        "llm_model": agent["llm_model"],
+        "wake_word_enabled": agent["wake_word_enabled"],
+    }
+    if body.get("llm_api_key") and body["llm_api_key"] != "***":
+        patch["llm_api_key"] = body["llm_api_key"]
+    if "upstream_mcp_servers" in body:
+        patch["upstream_mcp_servers"] = body["upstream_mcp_servers"]
+    config_store.update(patch, source="vps")
+    pushed_to = await hub.broadcast_config()
+    return {"agent": agent, "pushed_to_devices": pushed_to}
+
+
+@app.delete("/api/agents/{agent_id}", dependencies=[Depends(require_admin_or_bearer)])
+async def delete_agent(agent_id: str) -> dict[str, Any]:
+    """Remove um agente pelo ID."""
+    db.delete_agent(agent_id)
+    return {"deleted": agent_id}
+
+
+@app.post("/api/tts/preview", dependencies=[Depends(require_admin_or_bearer)])
+async def tts_preview(body: dict[str, Any] = Body(...)) -> RawResponse:
+    """Gera áudio de teste da voz configurada para ouvir direto no navegador."""
+    text = str(body.get("text", "Olá! Eu sou o Jarvis, seu assistente na ESP-Mosaico.")).strip()
+    voice = str(body.get("voice", "pt-BR-AntonioNeural"))
+    provider = str(body.get("provider", "edge"))
+    audio_bytes = await synthesize_speech(settings, text=text, voice=voice, provider=provider, response_format="mp3")
+    return RawResponse(content=audio_bytes, media_type="audio/mpeg")
 
 
 @app.post("/mcp", dependencies=[Depends(require_bearer)])

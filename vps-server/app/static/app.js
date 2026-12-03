@@ -1,6 +1,10 @@
 const $ = (id) => document.getElementById(id);
 
 let activeDeviceId = "esp-mosaico-1";
+let agentsCache = [];
+let configCache = {};
+let devicesCache = [];
+let editingAgentId = null;
 
 function showToast(msg, isError = false) {
   const el = $("toast");
@@ -21,9 +25,7 @@ async function api(path, options = {}) {
     throw new Error("Sessão expirada");
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.detail || `Erro ${res.status}`);
-  }
+  if (!res.ok) throw new Error(data.detail || `Erro ${res.status}`);
   return data;
 }
 
@@ -42,17 +44,94 @@ function fmtTime(ts) {
   return new Date(ts * 1000).toLocaleString("pt-BR");
 }
 
+function switchTab(tabName) {
+  document.querySelectorAll(".nav-pill").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
+}
+
+function renderAgents() {
+  const q = ($("agent-search").value || "").toLowerCase();
+  const filtered = agentsCache.filter(
+    (a) => a.name.toLowerCase().includes(q) || (a.voice_id || "").toLowerCase().includes(q)
+  );
+  $("agents-count").textContent = `${filtered.length} agent${filtered.length === 1 ? "" : "s"}`;
+  $("agents-grid").innerHTML = filtered
+    .map(
+      (a) => `
+      <div class="card agent-card">
+        <div class="row-between">
+          <div class="row-actions">
+            <div class="agent-avatar">${a.name.charAt(0).toUpperCase()}</div>
+            <div>
+              <strong>${a.name}</strong>
+              <div class="muted">${a.language}</div>
+            </div>
+          </div>
+        </div>
+        <div class="agent-meta">
+          <div><div class="muted">Role</div><div>${a.voice_id}</div></div>
+          <div><div class="muted">Model</div><div>${a.llm_model || configCache.llm_model || "-"}</div></div>
+          <div><div class="muted">Devices</div><div>${devicesCache.length}</div></div>
+        </div>
+        <div class="row-actions">
+          <button class="btn secondary" data-cfg-agent="${a.id}" type="button">Configure</button>
+          <button class="btn ghost" data-go-tab="memory" type="button">History</button>
+          <button class="btn ghost" data-go-tab="control" type="button">Devices (${devicesCache.length})</button>
+        </div>
+      </div>`
+    )
+    .join("");
+
+  document.querySelectorAll("[data-cfg-agent]").forEach((btn) =>
+    btn.addEventListener("click", () => openAgentModal(btn.dataset.cfgAgent))
+  );
+  document.querySelectorAll("[data-go-tab]").forEach((btn) =>
+    btn.addEventListener("click", () => switchTab(btn.dataset.goTab))
+  );
+}
+
+function openAgentModal(agentId) {
+  const ag = agentsCache.find((a) => a.id === agentId) || {
+    id: "",
+    name: "Novo Agente",
+    language: "pt-BR",
+    voice_id: "pt-BR-AntonioNeural",
+    role_prompt: "",
+    llm_base_url: configCache.llm_base_url || "",
+    llm_model: configCache.llm_model || "",
+    wake_word_enabled: true,
+  };
+  editingAgentId = ag.id || null;
+  $("modal-title").textContent = `${ag.name} - Configure`;
+  $("ag-name").value = ag.name;
+  $("ag-lang").value = ag.language || "pt-BR";
+  $("ag-voice").value = ag.voice_id || "pt-BR-AntonioNeural";
+  $("ag-prompt").value = ag.role_prompt || "";
+  $("role-token-count").textContent = `${$("ag-prompt").value.length} / 2000 chars`;
+  $("ag-llm-preset").value = "custom";
+  $("ag-llm-url").value = ag.llm_base_url || configCache.llm_base_url || "";
+  $("ag-llm-model").value = ag.llm_model || configCache.llm_model || "";
+  $("ag-llm-key").value = "";
+  $("ag-key-hint").textContent = configCache.has_llm_api_key ? "(configurada)" : "(vazia)";
+  $("ag-wake-word").checked = Boolean(ag.wake_word_enabled);
+  $("ag-mcp-servers").value = JSON.stringify(configCache.upstream_mcp_servers || [], null, 2);
+  $("ag-device-tools").textContent =
+    devicesCache[0]?.tools?.join(", ") || "Nenhuma placa conectada no momento";
+  $("agent-modal").classList.remove("hidden");
+}
+
 async function loadDevices() {
   const { devices } = await api("/api/devices");
+  devicesCache = devices || [];
   const pill = $("header-device-pill");
   const info = $("device-info");
-  if (!devices || devices.length === 0) {
+  if (!devicesCache.length) {
     pill.textContent = "Nenhuma placa online";
     pill.className = "pill offline";
     info.textContent = "Aguardando conexão WebSocket da ESP-Mosaico...";
     return;
   }
-  const d = devices[0];
+  const d = devicesCache[0];
   activeDeviceId = d.device_id;
   pill.textContent = `${d.device_id} · Online`;
   pill.className = "pill online";
@@ -64,22 +143,15 @@ async function loadDevices() {
   `;
 }
 
-async function loadConfig() {
-  const cfg = await api("/api/config");
-  $("cfg-meta").textContent = `v${cfg.version} · ${fmtTime(cfg.updated_at)}`;
-  $("cfg-llm-url").value = cfg.llm_base_url || "";
-  $("cfg-llm-model").value = cfg.llm_model || "";
-  $("cfg-llm-key").value = "";
-  $("cfg-key-hint").textContent = cfg.has_llm_api_key ? "(configurada)" : "(vazia)";
-  $("cfg-tts-voice").value = cfg.tts_voice || "alloy";
-  $("cfg-ui-theme").value = cfg.ui_theme || "xiaozhi";
-  $("cfg-wake-word").checked = Boolean(cfg.wake_word_enabled);
-  $("cfg-system-prompt").value = cfg.system_prompt || "";
-  $("cfg-mcp-servers").value = JSON.stringify(cfg.upstream_mcp_servers || [], null, 2);
+async function loadConfigAndAgents() {
+  const [cfg, ag] = await Promise.all([api("/api/config"), api("/api/agents")]);
+  configCache = cfg;
+  agentsCache = ag.agents || [];
   $("ctrl-vol").value = cfg.audio_volume ?? 75;
   $("ctrl-vol-val").textContent = $("ctrl-vol").value;
   $("ctrl-bri").value = cfg.screen_brightness ?? 80;
   $("ctrl-bri-val").textContent = $("ctrl-bri").value;
+  renderAgents();
 }
 
 async function loadHistoryAndMemories() {
@@ -87,8 +159,7 @@ async function loadHistoryAndMemories() {
     api(`/api/history?device_id=${encodeURIComponent(activeDeviceId)}`),
     api(`/api/memories?device_id=${encodeURIComponent(activeDeviceId)}`),
   ]);
-  const hEl = $("history-list");
-  hEl.innerHTML = hist.messages.length
+  $("history-list").innerHTML = hist.messages.length
     ? hist.messages
         .map(
           (m) =>
@@ -97,8 +168,7 @@ async function loadHistoryAndMemories() {
         .join("")
     : '<div class="muted">Nenhuma conversa registrada ainda.</div>';
 
-  const mEl = $("memory-list");
-  mEl.innerHTML = mem.memories.length
+  $("memory-list").innerHTML = mem.memories.length
     ? mem.memories
         .map(
           (m) =>
@@ -126,17 +196,17 @@ async function loadLogs() {
 }
 
 async function refreshAll() {
-  await Promise.all([loadDevices(), loadConfig(), loadHistoryAndMemories(), loadLogs()]);
+  await loadDevices();
+  await Promise.all([loadConfigAndAgents(), loadHistoryAndMemories(), loadLogs()]);
 }
 
 async function sendDeviceAction(tool, args = {}) {
   try {
-    const res = await api("/api/devices/action", {
+    await api("/api/devices/action", {
       method: "POST",
       body: JSON.stringify({ device_id: activeDeviceId, tool, arguments: args }),
     });
     showToast(`Comando ${tool} executado!`);
-    return res;
   } catch (err) {
     showToast(err.message, true);
   }
@@ -164,36 +234,88 @@ $("logout-btn").addEventListener("click", async () => {
 });
 
 $("refresh-all-btn").addEventListener("click", () => refreshAll().then(() => showToast("Atualizado!")));
+$("agent-search").addEventListener("input", renderAgents);
+$("btn-new-agent").addEventListener("click", () => openAgentModal(null));
+$("btn-add-device").addEventListener("click", () => $("device-modal").classList.remove("hidden"));
+$("dev-modal-close").addEventListener("click", () => $("device-modal").classList.add("hidden"));
+$("modal-close").addEventListener("click", () => $("agent-modal").classList.add("hidden"));
+$("modal-cancel").addEventListener("click", () => $("agent-modal").classList.add("hidden"));
 
-document.querySelectorAll(".tab").forEach((btn) => {
+document.querySelectorAll(".nav-pill").forEach((btn) =>
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab))
+);
+
+document.querySelectorAll(".mtab").forEach((btn) =>
   btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+    document.querySelectorAll(".mtab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".mtab-panel").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
-    $(`tab-${btn.dataset.tab}`).classList.add("active");
-  });
+    $(`mtab-${btn.dataset.mtab}`).classList.add("active");
+  })
+);
+
+$("ag-prompt").addEventListener("input", () => {
+  $("role-token-count").textContent = `${$("ag-prompt").value.length} / 2000 chars`;
 });
 
-$("config-form").addEventListener("submit", async (e) => {
+$("ag-llm-preset").addEventListener("change", (e) => {
+  const v = e.target.value;
+  if (v === "ollama") {
+    $("ag-llm-url").value = "http://ollama:11434/v1";
+    $("ag-llm-model").value = "qwen2.5:3b";
+  } else if (v === "deepseek") {
+    $("ag-llm-url").value = "https://api.deepseek.com/v1";
+    $("ag-llm-model").value = "deepseek-chat";
+  } else if (v === "openai") {
+    $("ag-llm-url").value = "https://api.openai.com/v1";
+    $("ag-llm-model").value = "gpt-4o-mini";
+  }
+});
+
+$("btn-test-voice").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/tts/preview", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        voice: $("ag-voice").value,
+        provider: $("ag-voice").value.endsWith("Neural") ? "edge" : "openai",
+        text: "Olá! Eu sou o Jarvis, seu assistente pessoal na ESP-Mosaico.",
+      }),
+    });
+    if (!res.ok) throw new Error("Falha ao sintetizar voz");
+    const blob = await res.blob();
+    const audio = $("voice-preview-audio");
+    audio.src = URL.createObjectURL(blob);
+    audio.play();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+$("agent-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    const servers = JSON.parse($("cfg-mcp-servers").value || "[]");
-    const patch = {
-      llm_base_url: $("cfg-llm-url").value.trim(),
-      llm_model: $("cfg-llm-model").value.trim(),
-      tts_voice: $("cfg-tts-voice").value.trim(),
-      ui_theme: $("cfg-ui-theme").value,
-      wake_word_enabled: $("cfg-wake-word").checked,
-      system_prompt: $("cfg-system-prompt").value,
+    const servers = JSON.parse($("ag-mcp-servers").value || "[]");
+    const body = {
+      id: editingAgentId || $("ag-name").value.trim().toLowerCase().replace(/\s+/g, "-"),
+      name: $("ag-name").value.trim(),
+      language: $("ag-lang").value,
+      voice_provider: $("ag-voice").value.endsWith("Neural") ? "edge" : "openai",
+      voice_id: $("ag-voice").value,
+      role_prompt: $("ag-prompt").value,
+      llm_base_url: $("ag-llm-url").value.trim(),
+      llm_model: $("ag-llm-model").value.trim(),
+      wake_word_enabled: $("ag-wake-word").checked,
       upstream_mcp_servers: servers,
     };
-    const keyVal = $("cfg-llm-key").value.trim();
-    if (keyVal && keyVal !== "***") {
-      patch.llm_api_key = keyVal;
-    }
-    const res = await api("/api/config", { method: "PUT", body: JSON.stringify(patch) });
-    showToast(`Configuração salva! Enviada para ${res.pushed_to_devices} placa(s).`);
-    await loadConfig();
+    const k = $("ag-llm-key").value.trim();
+    if (k && k !== "***") body.llm_api_key = k;
+    const res = await api("/api/agents", { method: "POST", body: JSON.stringify(body) });
+    $("agent-modal").classList.add("hidden");
+    showToast(`Agente salvo e sincronizado com ${res.pushed_to_devices} placa(s)!`);
+    await loadConfigAndAgents();
   } catch (err) {
     showToast(err.message, true);
   }
@@ -203,13 +325,11 @@ $("btn-speak").addEventListener("click", () => {
   const text = $("tts-text").value.trim();
   if (text) sendDeviceAction("audio.speak", { text });
 });
-
 $("btn-get-status").addEventListener("click", () => sendDeviceAction("system.get_status"));
 $("btn-capture-cam").addEventListener("click", () => sendDeviceAction("camera.capture"));
 $("btn-reboot").addEventListener("click", () => {
   if (confirm("Reiniciar a ESP-Mosaico agora?")) sendDeviceAction("system.reboot");
 });
-
 $("ctrl-vol").addEventListener("input", () => ($("ctrl-vol-val").textContent = $("ctrl-vol").value));
 $("ctrl-vol").addEventListener("change", () =>
   sendDeviceAction("audio.set_volume", { volume: Number($("ctrl-vol").value) })
@@ -218,10 +338,9 @@ $("ctrl-bri").addEventListener("input", () => ($("ctrl-bri-val").textContent = $
 $("ctrl-bri").addEventListener("change", () =>
   sendDeviceAction("ui.set_brightness", { brightness: Number($("ctrl-bri").value) })
 );
-
-document.querySelectorAll("[data-open-app]").forEach((btn) => {
-  btn.addEventListener("click", () => sendDeviceAction("ui.open_app", { app: btn.dataset.openApp }));
-});
+document.querySelectorAll("[data-open-app]").forEach((btn) =>
+  btn.addEventListener("click", () => sendDeviceAction("ui.open_app", { app: btn.dataset.openApp }))
+);
 
 (async () => {
   try {

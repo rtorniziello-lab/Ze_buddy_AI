@@ -236,8 +236,35 @@ $("logout-btn").addEventListener("click", async () => {
 $("refresh-all-btn").addEventListener("click", () => refreshAll().then(() => showToast("Atualizado!")));
 $("agent-search").addEventListener("input", renderAgents);
 $("btn-new-agent").addEventListener("click", () => openAgentModal(null));
-$("btn-add-device").addEventListener("click", () => $("device-modal").classList.remove("hidden"));
+$("btn-add-device").addEventListener("click", () => {
+  $("pair-error").classList.add("hidden");
+  $("pair-code").value = "";
+  $("pair-agent").innerHTML = agentsCache
+    .map((a) => `<option value="${a.id}">${a.name} (${a.voice_id})</option>`)
+    .join("");
+  $("device-modal").classList.remove("hidden");
+});
 $("dev-modal-close").addEventListener("click", () => $("device-modal").classList.add("hidden"));
+
+$("pair-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("pair-error").classList.add("hidden");
+  try {
+    const res = await api("/api/pair/confirm", {
+      method: "POST",
+      body: JSON.stringify({
+        code: $("pair-code").value.trim(),
+        agent_id: $("pair-agent").value,
+      }),
+    });
+    $("device-modal").classList.add("hidden");
+    showToast(`Placa ${res.device_id} vinculada com sucesso! Aguardando conexão...`);
+    setTimeout(refreshAll, 2500);
+  } catch (err) {
+    $("pair-error").textContent = err.message;
+    $("pair-error").classList.remove("hidden");
+  }
+});
 $("modal-close").addEventListener("click", () => $("agent-modal").classList.add("hidden"));
 $("modal-cancel").addEventListener("click", () => $("agent-modal").classList.add("hidden"));
 

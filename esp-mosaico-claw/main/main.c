@@ -128,11 +128,31 @@ static void main_on_eyes_tap(void *user_ctx)
     ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, "Ouvindo...");
 }
 
+static void open_settings_async_task(void *arg)
+{
+    (void)arg;
+    ze_buddy_ui_stop();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    (void)mosaic_ui_open_settings();
+    vTaskDelete(NULL);
+}
+
 static void main_on_eyes_long_press_10s(void *user_ctx)
 {
     (void)user_ctx;
-    ze_buddy_ui_stop();
-    (void)mosaic_ui_open_settings();
+    xTaskCreate(open_settings_async_task, "open_settings", 4096, NULL, 5, NULL);
+}
+
+static void main_on_vps_pair_event(const char *code, bool paired, void *user_ctx)
+{
+    (void)user_ctx;
+    if (!paired && code) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "Codigo: %s\nAdicione no + Add Device", code);
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, msg);
+    } else if (paired) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Pareado! Conectando...");
+    }
 }
 
 static esp_err_t main_on_vps_tool_call(
@@ -1324,25 +1344,21 @@ void app_main(void)
 
     const bool has_wifi = (s_config->wifi_ssid[0] != '\0');
     const bool has_vps = (s_config->vps_ws_url[0] != '\0');
-    if (has_wifi && has_vps) {
+    const bool has_token = (s_config->vps_auth_token[0] != '\0');
+    if (has_wifi && has_vps && has_token) {
         ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Conectando à VPS...");
         ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_start(s_config));
+    } else if (has_wifi && has_vps) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Gerando codigo de pareamento...");
+        ESP_ERROR_CHECK_WITHOUT_ABORT(vps_bridge_start_pairing(s_config, main_on_vps_pair_event, NULL));
     } else {
         wifi_manager_status_t wstatus = {0};
         wifi_manager_get_status(&wstatus);
         char setup_msg[96];
-        if (wstatus.sta_ip && wstatus.sta_ip[0] != '\0' && strcmp(wstatus.sta_ip, "0.0.0.0") != 0) {
-            snprintf(setup_msg, sizeof(setup_msg),
-                     "Wi-Fi OK (%s)\nAcesse http://%s/vps",
-                     wstatus.sta_ip, wstatus.sta_ip);
-        } else {
-            snprintf(setup_msg, sizeof(setup_msg),
-                     "Wi-Fi AP: %s\nhttp://%s/vps",
-                     wstatus.ap_ssid[0] ? wstatus.ap_ssid : "ESP-Mosaico",
-                     wstatus.ap_ip[0] ? wstatus.ap_ip : "192.168.4.1");
-        }
+        snprintf(setup_msg, sizeof(setup_msg),
+                 "Conecte no Wi-Fi\nToque abaixo para configurar");
         ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, setup_msg);
-        ESP_LOGI(TAG, "Aguardando config Wi-Fi/VPS: %s", setup_msg);
+        ESP_LOGI(TAG, "Aguardando config Wi-Fi (AP: %s)", wstatus.ap_ssid);
     }
 
 #if APP_ENABLE_MEM_LOG

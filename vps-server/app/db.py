@@ -88,6 +88,22 @@ class Database:
                     wake_word_enabled INTEGER NOT NULL DEFAULT 1,
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS pairing_codes (
+                    code TEXT PRIMARY KEY,
+                    device_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL DEFAULT 'jarvis',
+                    token TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    expires_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS paired_devices (
+                    device_id TEXT PRIMARY KEY,
+                    token_hash TEXT NOT NULL,
+                    agent_id TEXT NOT NULL DEFAULT 'jarvis',
+                    created_at INTEGER NOT NULL
+                );
                 """
             )
 
@@ -225,3 +241,61 @@ class Database:
     def delete_agent(self, agent_id: str) -> None:
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+
+    def create_pairing_code(self, code: str, device_id: str, expires_at: int) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM pairing_codes WHERE expires_at < ? OR device_id = ?", (int(time.time()), device_id))
+            conn.execute(
+                "INSERT INTO pairing_codes (code, device_id, status, expires_at) VALUES (?, ?, 'pending', ?)",
+                (code, device_id, expires_at),
+            )
+
+    def confirm_pairing_code(self, code: str, agent_id: str, token: str, token_hash: str) -> str | None:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT device_id, expires_at FROM pairing_codes WHERE code = ? AND status = 'pending'",
+                (code,),
+            ).fetchone()
+            if not row or int(row["expires_at"]) < now:
+                return None
+            device_id = row["device_id"]
+            conn.execute(
+                "UPDATE pairing_codes SET status = 'paired', agent_id = ?, token = ? WHERE code = ?",
+                (agent_id, token, code),
+            )
+            conn.execute(
+                """
+                INSERT INTO paired_devices (device_id, token_hash, agent_id, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    token_hash = excluded.token_hash,
+                    agent_id = excluded.agent_id
+                """,
+                (device_id, token_hash, agent_id, now),
+            )
+            return device_id
+
+    def consume_paired_token(self, code: str, device_id: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT status, token, agent_id, expires_at FROM pairing_codes WHERE code = ? AND device_id = ?",
+                (code, device_id),
+            ).fetchone()
+            if not row or int(row["expires_at"]) < now:
+                return None
+            if row["status"] == "paired" and row["token"]:
+                token = row["token"]
+                agent_id = row["agent_id"]
+                conn.execute("DELETE FROM pairing_codes WHERE code = ?", (code,))
+                return {"status": "paired", "token": token, "agent_id": agent_id}
+            return {"status": row["status"]}
+
+    def verify_paired_device_token(self, device_id: str, token_hash: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT token_hash FROM paired_devices WHERE device_id = ?",
+                (device_id,),
+            ).fetchone()
+            return bool(row and row["token_hash"] == token_hash)

@@ -119,7 +119,7 @@ static const app_config_field_t s_fields[] = {
     APP_CONFIG_FIELD(llm_visible_cap_groups, "vis_cap_groups", APP_DEFAULT_LLM_VISIBLE_CAP_GROUPS),
     APP_CONFIG_FIELD(enabled_lua_modules, "en_lua_mods", APP_DEFAULT_ENABLED_LUA_MODULES),
     APP_CONFIG_FIELD(time_timezone, "time_timezone", APP_DEFAULT_TIME_TIMEZONE),
-    APP_CONFIG_FIELD(vps_ws_url, "vps_ws_url", ""),
+    APP_CONFIG_FIELD(vps_ws_url, "vps_ws_url", "wss://ze.kaitek.com.br/ws/device"),
     APP_CONFIG_FIELD(vps_auth_token, "vps_token", ""),
     APP_CONFIG_FIELD(vps_device_id, "vps_dev_id", "esp-mosaico-1"),
     APP_CONFIG_FIELD(vps_cfg_version, "vps_cfg_ver", "1"),

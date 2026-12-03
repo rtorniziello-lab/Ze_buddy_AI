@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -332,6 +333,44 @@ async def mcp_http_endpoint(
     return await mcp_router.handle_external_mcp(payload, device_id=device_id)
 
 
+@app.post("/api/pair/request")
+async def pair_request(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Placa solicita um código de 6 dígitos para pareamento no console (estilo Xiaozhi)."""
+    device_id = str(body.get("device_id", "")).strip()
+    if not device_id:
+        raise HTTPException(status_code=400, detail="device_id obrigatório")
+    code = f"{secrets.randbelow(900000) + 100000}"
+    db.create_pairing_code(code, device_id, expires_at=int(time.time()) + 300)
+    return {"code": code, "expires_in": 300}
+
+
+@app.get("/api/pair/status")
+async def pair_status(
+    code: str = Query(...),
+    device_id: str = Query(...),
+) -> dict[str, Any]:
+    """Placa consulta se o código de 6 dígitos já foi vinculado no console."""
+    res = db.consume_paired_token(code.strip(), device_id.strip())
+    if res is None:
+        raise HTTPException(status_code=404, detail="Código expirado ou inválido")
+    return res
+
+
+@app.post("/api/pair/confirm", dependencies=[Depends(require_admin_or_bearer)])
+async def pair_confirm(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Usuário digita o código de 6 dígitos no '+ Add Device' para vincular a placa."""
+    code = str(body.get("code", "")).strip()
+    agent_id = str(body.get("agent_id", "jarvis")).strip() or "jarvis"
+    if len(code) != 6 or not code.isdigit():
+        raise HTTPException(status_code=400, detail="Informe o código de 6 dígitos exibido na placa")
+    raw_token = secrets.token_hex(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    device_id = db.confirm_pairing_code(code, agent_id, raw_token, token_hash)
+    if not device_id:
+        raise HTTPException(status_code=404, detail="Código não encontrado ou expirado")
+    return {"paired": True, "device_id": device_id, "agent_id": agent_id}
+
+
 @app.websocket("/ws/device")
 async def ws_device_endpoint(
     websocket: WebSocket,
@@ -340,7 +379,9 @@ async def ws_device_endpoint(
     """Canal WebSocket persistente iniciado pela placa (autenticação via header Authorization)."""
     auth_header = websocket.headers.get("authorization", "")
     token = auth_header[len("Bearer ") :].strip() if auth_header.startswith("Bearer ") else ""
-    if not _token_matches(token):
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else ""
+    valid = _token_matches(token) or (bool(token_hash) and db.verify_paired_device_token(device_id, token_hash))
+    if not valid:
         await websocket.close(code=4401, reason="Unauthorized")
         return
 

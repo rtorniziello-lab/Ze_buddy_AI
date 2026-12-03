@@ -10,7 +10,9 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -376,6 +378,7 @@ esp_err_t vps_bridge_start(const app_config_t *cfg)
     esp_websocket_client_config_t ws_cfg = {
         .uri = uri,
         .headers = auth_hdr[0] ? auth_hdr : NULL,
+        .crt_bundle_attach = esp_crt_bundle_attach,
         .reconnect_timeout_ms = 5000,
         .network_timeout_ms = 10000,
         .buffer_size = 4096,
@@ -498,4 +501,159 @@ esp_err_t vps_bridge_call_mcp(
     s_ctx.pending_rpc_result_len = 0;
     xSemaphoreGive(s_ctx.lock);
     return err;
+}
+
+typedef struct {
+    vps_bridge_pair_cb_t cb;
+    void *user_ctx;
+} pairing_task_arg_t;
+
+static void build_http_base_from_ws(const char *ws_url, char *out, size_t out_len)
+{
+    if (strncmp(ws_url, "wss://", 6) == 0) {
+        snprintf(out, out_len, "https://%s", ws_url + 6);
+    } else if (strncmp(ws_url, "ws://", 5) == 0) {
+        snprintf(out, out_len, "http://%s", ws_url + 5);
+    } else {
+        snprintf(out, out_len, "%s", ws_url);
+    }
+    char *ws_path = strstr(out, "/ws/");
+    if (ws_path) {
+        *ws_path = '\0';
+    }
+}
+
+static esp_err_t http_json_call(
+    const char *url,
+    esp_http_client_method_t method,
+    const char *body,
+    char *resp_buf,
+    size_t resp_len)
+{
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .method = method,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 10000,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (body) {
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        esp_http_client_set_post_field(client, body, (int)strlen(body));
+    }
+    esp_err_t err = esp_http_client_open(client, body ? (int)strlen(body) : 0);
+    if (err == ESP_OK) {
+        if (body) {
+            esp_http_client_write(client, body, (int)strlen(body));
+        }
+        (void)esp_http_client_fetch_headers(client);
+        int status = esp_http_client_get_status_code(client);
+        int read_len = esp_http_client_read_response(client, resp_buf, (int)resp_len - 1);
+        if (read_len >= 0) {
+            resp_buf[read_len] = '\0';
+        }
+        if (status < 200 || status >= 300) {
+            err = ESP_FAIL;
+        }
+    }
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return err;
+}
+
+static void pairing_task(void *arg)
+{
+    pairing_task_arg_t *p = (pairing_task_arg_t *)arg;
+    char base[320];
+    build_http_base_from_ws(s_ctx.cfg.vps_ws_url, base, sizeof(base));
+
+    char req_url[384];
+    snprintf(req_url, sizeof(req_url), "%s/api/pair/request", base);
+    char req_body[128];
+    snprintf(req_body, sizeof(req_body), "{\"device_id\":\"%s\"}",
+             s_ctx.cfg.vps_device_id[0] ? s_ctx.cfg.vps_device_id : "esp-mosaico-1");
+
+    char resp[512] = {0};
+    char code[16] = {0};
+    for (int attempt = 0; attempt < 20 && code[0] == '\0'; attempt++) {
+        if (http_json_call(req_url, HTTP_METHOD_POST, req_body, resp, sizeof(resp)) == ESP_OK) {
+            cJSON *json = cJSON_Parse(resp);
+            const cJSON *c = json ? cJSON_GetObjectItem(json, "code") : NULL;
+            if (cJSON_IsString(c)) {
+                snprintf(code, sizeof(code), "%s", c->valuestring);
+            }
+            if (json) cJSON_Delete(json);
+        }
+        if (code[0] == '\0') {
+            vTaskDelay(pdMS_TO_TICKS(3000));
+        }
+    }
+
+    if (code[0] == '\0') {
+        ESP_LOGE(TAG, "Falha ao obter código de pareamento da VPS");
+        free(p);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    ESP_LOGI(TAG, "Código de pareamento gerado: %s", code);
+    if (p->cb) {
+        p->cb(code, false, p->user_ctx);
+    }
+
+    char status_url[448];
+    snprintf(status_url, sizeof(status_url), "%s/api/pair/status?code=%s&device_id=%s",
+             base, code, s_ctx.cfg.vps_device_id[0] ? s_ctx.cfg.vps_device_id : "esp-mosaico-1");
+
+    for (int i = 0; i < 100; i++) {
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        memset(resp, 0, sizeof(resp));
+        if (http_json_call(status_url, HTTP_METHOD_GET, NULL, resp, sizeof(resp)) == ESP_OK) {
+            cJSON *json = cJSON_Parse(resp);
+            const cJSON *st = json ? cJSON_GetObjectItem(json, "status") : NULL;
+            const cJSON *tk = json ? cJSON_GetObjectItem(json, "token") : NULL;
+            if (cJSON_IsString(st) && strcmp(st->valuestring, "paired") == 0 && cJSON_IsString(tk)) {
+                snprintf(s_ctx.cfg.vps_auth_token, sizeof(s_ctx.cfg.vps_auth_token), "%s", tk->valuestring);
+                app_config_save(&s_ctx.cfg);
+                ESP_LOGI(TAG, "Pareamento concluído! Token salvo em NVS.");
+                if (p->cb) {
+                    p->cb(code, true, p->user_ctx);
+                }
+                if (json) cJSON_Delete(json);
+                vps_bridge_start(&s_ctx.cfg);
+                free(p);
+                vTaskDelete(NULL);
+                return;
+            }
+            if (json) cJSON_Delete(json);
+        }
+    }
+
+    free(p);
+    vTaskDelete(NULL);
+}
+
+esp_err_t vps_bridge_start_pairing(const app_config_t *cfg, vps_bridge_pair_cb_t cb, void *user_ctx)
+{
+    if (!cfg || !cfg->vps_ws_url[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ctx.initialized) {
+        vps_bridge_init(NULL);
+    }
+    s_ctx.cfg = *cfg;
+    pairing_task_arg_t *arg = calloc(1, sizeof(pairing_task_arg_t));
+    if (!arg) {
+        return ESP_ERR_NO_MEM;
+    }
+    arg->cb = cb;
+    arg->user_ctx = user_ctx;
+    if (xTaskCreate(pairing_task, "vps_pair", 6144, arg, 4, NULL) != pdPASS) {
+        free(arg);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
 }

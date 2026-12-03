@@ -36,6 +36,9 @@ typedef void (*vps_bridge_config_cb_t)(const app_config_t *new_cfg, void *user_c
 /** Callback executado quando o WebSocket conecta ou desconecta da VPS. */
 typedef void (*vps_bridge_conn_cb_t)(bool connected, void *user_ctx);
 
+/** Callback executado durante o pareamento por código de 6 dígitos. */
+typedef void (*vps_bridge_pair_cb_t)(const char *code, bool paired, void *user_ctx);
+
 typedef struct {
     vps_bridge_stt_cb_t on_stt;
     vps_bridge_tts_pcm_cb_t on_tts_pcm;
@@ -47,6 +50,7 @@ typedef struct {
 
 esp_err_t vps_bridge_init(const vps_bridge_callbacks_t *callbacks);
 esp_err_t vps_bridge_start(const app_config_t *cfg);
+esp_err_t vps_bridge_start_pairing(const app_config_t *cfg, vps_bridge_pair_cb_t cb, void *user_ctx);
 void vps_bridge_stop(void);
 bool vps_bridge_is_connected(void);
 

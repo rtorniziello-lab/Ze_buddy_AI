@@ -235,6 +235,7 @@ esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
     lv_obj_set_style_border_width(s_ui.setup_btn, 1, 0);
     lv_obj_set_style_radius(s_ui.setup_btn, 10, 0);
     lv_obj_align(s_ui.setup_btn, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_clear_flag(s_ui.setup_btn, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(s_ui.setup_btn, setup_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *btn_lbl = lv_label_create(s_ui.setup_btn);
     lv_label_set_text(btn_lbl, "Configurar Wi-Fi / Ajustes");

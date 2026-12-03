@@ -274,24 +274,26 @@
     </div>
   </div>
 
-  <!-- MODAL ADD DEVICE -->
+  <!-- MODAL ADD DEVICE (PAREAMENTO 6 DÍGITOS ESTILO XIAOZHI) -->
   <div id="device-modal" class="modal-backdrop hidden">
-    <div class="modal card" style="max-width:520px">
+    <div class="modal card" style="max-width:480px">
       <div class="row-between">
-        <h2 style="margin:0">Conectar ESP-Mosaico à VPS</h2>
+        <h2 style="margin:0">+ Add Device</h2>
         <button id="dev-modal-close" class="btn ghost" type="button">✕</button>
       </div>
-      <div class="stack" style="margin-top:14px">
-        <p class="muted">Na placa (via portal <code>http://192.168.4.1/vps</code> ou Ajustes &gt;10s), configure:</p>
-        <div class="feed-item">
-          <div class="muted">VPS WebSocket URL</div>
-          <div class="mono">wss://ze.kaitek.com.br/ws/device</div>
-        </div>
-        <div class="feed-item">
-          <div class="muted">Auth Header</div>
-          <div class="mono">Authorization: Bearer &lt;seu DEVICE_AUTH_TOKEN&gt;</div>
-        </div>
-      </div>
+      <form id="pair-form" class="stack" style="margin-top:14px">
+        <p class="muted">Conecte a ESP-Mosaico no Wi-Fi e digite abaixo o código de 6 dígitos exibido na tela dela:</p>
+        <label class="field">
+          <span>Código de Pareamento (6 dígitos)</span>
+          <input id="pair-code" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="123456" class="mono" style="font-size:1.3rem;letter-spacing:0.25em;text-align:center" required />
+        </label>
+        <label class="field">
+          <span>Vincular ao Agente</span>
+          <select id="pair-agent"></select>
+        </label>
+        <div id="pair-error" class="alert error hidden"></div>
+        <button type="submit" class="btn primary full">Vincular Placa</button>
+      </form>
     </div>
   </div>
 

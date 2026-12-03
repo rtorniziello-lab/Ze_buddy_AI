@@ -274,6 +274,7 @@ $("ag-llm-preset").addEventListener("change", (e) => {
 
 $("btn-test-voice").addEventListener("click", async () => {
   try {
+    const agentName = ($("ag-name").value || "Zé").trim();
     const res = await fetch("/api/tts/preview", {
       method: "POST",
       credentials: "include",
@@ -281,7 +282,7 @@ $("btn-test-voice").addEventListener("click", async () => {
       body: JSON.stringify({
         voice: $("ag-voice").value,
         provider: $("ag-voice").value.endsWith("Neural") ? "edge" : "openai",
-        text: "Olá! Eu sou o Jarvis, seu assistente pessoal na ESP-Mosaico.",
+        text: `Olá! Eu sou ${agentName}, seu assistente pessoal na ESP-Mosaico.`,
       }),
     });
     if (!res.ok) throw new Error("Falha ao sintetizar voz");

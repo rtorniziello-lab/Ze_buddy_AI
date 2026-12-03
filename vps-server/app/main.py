@@ -286,8 +286,11 @@ async def create_or_update_agent(body: dict[str, Any] = Body(...)) -> dict[str, 
         "wake_word_enabled": bool(body.get("wake_word_enabled", True)),
     }
     db.upsert_agent(agent)
+    effective_prompt = agent["role_prompt"]
+    if agent["name"] and agent["name"].lower() not in effective_prompt.lower():
+        effective_prompt = f"Seu nome é {agent['name']}.\n\n{effective_prompt}"
     patch: dict[str, Any] = {
-        "system_prompt": agent["role_prompt"],
+        "system_prompt": effective_prompt,
         "tts_voice": agent["voice_id"],
         "llm_base_url": agent["llm_base_url"],
         "llm_model": agent["llm_model"],
@@ -312,7 +315,8 @@ async def delete_agent(agent_id: str) -> dict[str, Any]:
 @app.post("/api/tts/preview", dependencies=[Depends(require_admin_or_bearer)])
 async def tts_preview(body: dict[str, Any] = Body(...)) -> RawResponse:
     """Gera áudio de teste da voz configurada para ouvir direto no navegador."""
-    text = str(body.get("text", "Olá! Eu sou o Jarvis, seu assistente na ESP-Mosaico.")).strip()
+    agent_name = str(body.get("agent_name", "Zé")).strip() or "Zé"
+    text = str(body.get("text", f"Olá! Eu sou {agent_name}, seu assistente na ESP-Mosaico.")).strip()
     voice = str(body.get("voice", "pt-BR-AntonioNeural"))
     provider = str(body.get("provider", "edge"))
     audio_bytes = await synthesize_speech(settings, text=text, voice=voice, provider=provider, response_format="mp3")

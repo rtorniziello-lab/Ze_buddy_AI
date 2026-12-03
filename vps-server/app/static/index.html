@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ze_buddy_AI — Painel ESP-Mosaico</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-glow"></div>
+
+  <!-- TELA DE LOGIN -->
+  <main id="login-view" class="login-wrapper hidden">
+    <section class="card login-card">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Ze_buddy_AI</h1>
+          <p class="muted">ESP-Mosaico · VPS &amp; MCP Control</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="stack">
+        <label class="field">
+          <span>Usuário</span>
+          <input id="login-user" type="text" autocomplete="username" placeholder="admin" required />
+        </label>
+        <label class="field">
+          <span>Senha</span>
+          <input id="login-pass" type="password" autocomplete="current-password" placeholder="••••••••••••" required />
+        </label>
+        <div id="login-error" class="alert error hidden"></div>
+        <button id="login-btn" type="submit" class="btn primary full">Entrar no Painel</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- DASHBOARD PRINCIPAL -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand compact">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>Ze_buddy_AI</h1>
+          <span id="header-device-pill" class="pill offline">Nenhuma placa online</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="refresh-all-btn" class="btn ghost" type="button">Atualizar</button>
+        <button id="logout-btn" class="btn danger-ghost" type="button">Sair</button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">Visão Geral &amp; Controle</button>
+      <button class="tab" data-tab="config">Configurações &amp; Sync</button>
+      <button class="tab" data-tab="memory">Conversas &amp; Memórias</button>
+      <button class="tab" data-tab="logs">Logs MCP</button>
+    </nav>
+
+    <main class="content">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- ABA 1: VISÃO GERAL & CONTROLE -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Dispositivo Conectado</h2>
+            <div id="device-info" class="kv-list muted">Aguardando conexão da ESP-Mosaico...</div>
+            <div class="row-actions" style="margin-top:16px">
+              <button class="btn secondary" id="btn-get-status" type="button">Ler Status (MCP)</button>
+              <button class="btn secondary" id="btn-capture-cam" type="button">Testar Câmera</button>
+              <button class="btn danger-ghost" id="btn-reboot" type="button">Reiniciar Placa</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Falar na Placa (TTS)</h2>
+            <div class="stack">
+              <textarea id="tts-text" rows="3" placeholder="Digite o que a ESP-Mosaico deve falar agora..."></textarea>
+              <button id="btn-speak" class="btn primary" type="button">Enviar Voz (audio.speak)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Áudio &amp; Tela</h2>
+            <div class="stack">
+              <label class="field">
+                <span>Volume (<strong id="ctrl-vol-val">75</strong>%)</span>
+                <input id="ctrl-vol" type="range" min="0" max="100" value="75" />
+              </label>
+              <label class="field">
+                <span>Brilho da Tela (<strong id="ctrl-bri-val">80</strong>%)</span>
+                <input id="ctrl-bri" type="range" min="10" max="100" value="80" />
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Abrir App na Tela 480×480</h2>
+            <div class="row-actions">
+              <button class="btn secondary" data-open-app="ai_create" type="button">Assistente (Xiaozhi)</button>
+              <button class="btn secondary" data-open-app="settings" type="button">Ajustes</button>
+              <button class="btn secondary" data-open-app="camera" type="button">Câmera</button>
+              <button class="btn secondary" data-open-app="weather" type="button">Clima</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 2: CONFIGURAÇÕES & SYNC -->
+      <section id="tab-config" class="tab-panel">
+        <form id="config-form" class="card stack">
+          <div class="row-between">
+            <h2>Configuração Sincronizada (SQLite ↔ ESP NVS)</h2>
+            <span id="cfg-meta" class="muted">v1</span>
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>LLM Base URL (OpenAI-compatible)</span>
+              <input id="cfg-llm-url" type="text" placeholder="http://localhost:4000/v1" />
+            </label>
+            <label class="field">
+              <span>LLM Modelo</span>
+              <input id="cfg-llm-model" type="text" placeholder="gpt-4o-mini" />
+            </label>
+            <label class="field">
+              <span>LLM API Key <small id="cfg-key-hint" class="muted"></small></span>
+              <input id="cfg-llm-key" type="password" placeholder="Deixe vazio ou *** para manter a atual" />
+            </label>
+            <label class="field">
+              <span>Voz TTS</span>
+              <input id="cfg-tts-voice" type="text" placeholder="alloy" />
+            </label>
+            <label class="field">
+              <span>Tema da UI</span>
+              <select id="cfg-ui-theme">
+                <option value="xiaozhi">Xiaozhi (Foco em Voz)</option>
+                <option value="mosaic">Mosaic Hub Completo</option>
+              </select>
+            </label>
+            <label class="field checkbox-field">
+              <input id="cfg-wake-word" type="checkbox" />
+              <span>Wake Word ativo na placa</span>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>System Prompt do Agente</span>
+            <textarea id="cfg-system-prompt" rows="3"></textarea>
+          </label>
+
+          <label class="field">
+            <span>Servidores MCP Upstream (JSON)</span>
+            <textarea id="cfg-mcp-servers" rows="3" class="mono">[]</textarea>
+          </label>
+
+          <div class="row-actions">
+            <button type="submit" class="btn primary">Salvar e Enviar para Placa</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- ABA 3: CONVERSAS & MEMÓRIAS -->
+      <section id="tab-memory" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Histórico de Conversas</h2>
+            <div id="history-list" class="feed"></div>
+          </div>
+          <div class="card">
+            <h2>Memórias Persistentes (SQLite)</h2>
+            <div id="memory-list" class="feed"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 4: LOGS MCP -->
+      <section id="tab-logs" class="tab-panel">
+        <div class="card">
+          <h2>Auditoria de Chamadas MCP</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Horário</th>
+                  <th>Direção</th>
+                  <th>Dispositivo</th>
+                  <th>Tool / Método</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="logs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

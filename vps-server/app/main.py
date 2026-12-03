@@ -1,22 +1,30 @@
-"""Aplicação FastAPI: WebSocket bridge, MCP HTTP, SQLite e autenticação por env vars."""
+"""Aplicação FastAPI: Web UI, WebSocket bridge, MCP HTTP, SQLite e auth segura."""
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
+import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import (
     Body,
+    Cookie,
     Depends,
     FastAPI,
     Header,
     HTTPException,
     Query,
+    Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
 
 from .config import ConfigStore, ServerSettings
 from .db import Database
@@ -33,8 +41,45 @@ config_store = ConfigStore(settings, db)
 hub = DeviceHub(settings, config_store, db)
 mcp_router = MCPRouter(hub, config_store, db)
 
-app = FastAPI(title="ESP-Mosaico VPS Bridge & MCP Server", version="1.1.0")
+app = FastAPI(title="Ze_buddy_AI — ESP-Mosaico VPS & MCP", version="1.2.0")
 basic_auth = HTTPBasic(auto_error=False)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+SESSION_COOKIE_NAME = "ze_buddy_session"
+SESSION_TTL_SECONDS = 86400
+
+
+def _session_key() -> bytes:
+    return hashlib.sha256(f"ze_buddy_ui:{settings.device_auth_token}".encode("utf-8")).digest()
+
+
+def _sign_session(username: str, expires_at: int) -> str:
+    payload = f"{username}:{expires_at}"
+    sig = hmac.new(_session_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}:{sig}"
+
+
+def _verify_session(cookie_val: str | None) -> str | None:
+    if not cookie_val:
+        return None
+    parts = cookie_val.rsplit(":", 2)
+    if len(parts) != 3:
+        return None
+    username, exp_str, sig = parts
+    try:
+        expires_at = int(exp_str)
+    except ValueError:
+        return None
+    if expires_at < int(time.time()):
+        return None
+    expected_sig = hmac.new(
+        _session_key(), f"{username}:{expires_at}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    if not hmac.compare_digest(username.encode("utf-8"), settings.admin_username.encode("utf-8")):
+        return None
+    return username
 
 
 def _token_matches(candidate: str | None) -> bool:
@@ -55,12 +100,15 @@ def require_bearer(authorization: str | None = Header(default=None)) -> None:
 def require_admin_or_bearer(
     authorization: str | None = Header(default=None),
     credentials: HTTPBasicCredentials | None = Depends(basic_auth),
-) -> None:
-    """Aceita HTTP Basic (ADMIN_USERNAME/ADMIN_PASSWORD) ou Bearer DEVICE_AUTH_TOKEN."""
+    ze_buddy_session: str | None = Cookie(default=None),
+) -> str:
+    """Aceita cookie de sessão assinado, HTTP Basic ou Bearer token."""
+    if _verify_session(ze_buddy_session) is not None:
+        return settings.admin_username
     if authorization and authorization.startswith("Bearer "):
         token = authorization[len("Bearer ") :].strip()
         if _token_matches(token):
-            return
+            return "bearer"
     if credentials is not None:
         user_ok = hmac.compare_digest(
             credentials.username.encode("utf-8"), settings.admin_username.encode("utf-8")
@@ -69,12 +117,18 @@ def require_admin_or_bearer(
             credentials.password.encode("utf-8"), settings.admin_password.encode("utf-8")
         )
         if user_ok and pass_ok:
-            return
-    raise HTTPException(
-        status_code=401,
-        detail="Unauthorized",
-        headers={"WWW-Authenticate": "Basic"},
-    )
+            return settings.admin_username
+    raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/", include_in_schema=False)
+async def root_ui() -> FileResponse:
+    """Serve a interface web moderna na raiz."""
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 @app.get("/health")
@@ -83,10 +137,66 @@ async def health() -> dict[str, Any]:
     return {"status": "ok"}
 
 
+@app.post("/api/login")
+async def login(request: Request, response: Response, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Autentica usuário/senha via variáveis de ambiente e grava cookie HttpOnly."""
+    username = str(body.get("username", ""))
+    password = str(body.get("password", ""))
+    user_ok = hmac.compare_digest(username.encode("utf-8"), settings.admin_username.encode("utf-8"))
+    pass_ok = hmac.compare_digest(password.encode("utf-8"), settings.admin_password.encode("utf-8"))
+    if not (user_ok and pass_ok):
+        raise HTTPException(status_code=401, detail="Usuário ou senha inválidos")
+
+    expires_at = int(time.time()) + SESSION_TTL_SECONDS
+    token = _sign_session(settings.admin_username, expires_at)
+    is_https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+    )
+    return {"authenticated": True, "username": settings.admin_username}
+
+
+@app.post("/api/logout")
+async def logout(response: Response) -> dict[str, Any]:
+    """Encerra sessão removendo o cookie."""
+    response.delete_cookie(key=SESSION_COOKIE_NAME)
+    return {"authenticated": False}
+
+
+@app.get("/api/me")
+async def me(actor: str = Depends(require_admin_or_bearer)) -> dict[str, Any]:
+    """Verifica se a sessão atual está autenticada."""
+    return {"authenticated": True, "username": actor}
+
+
 @app.get("/api/devices", dependencies=[Depends(require_admin_or_bearer)])
 async def list_devices() -> dict[str, Any]:
     """Lista placas ESP-Mosaico conectadas."""
     return {"devices": hub.list_devices()}
+
+
+@app.post("/api/devices/action", dependencies=[Depends(require_admin_or_bearer)])
+async def device_action(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Executa uma tool MCP na placa ESP-Mosaico a partir do painel web."""
+    tool = str(body.get("tool", "")).strip()
+    arguments = body.get("arguments", {}) or {}
+    device_id = body.get("device_id")
+    if not tool:
+        raise HTTPException(status_code=400, detail="Campo 'tool' é obrigatório")
+    try:
+        resp = await hub.call_device_mcp(
+            method="tools/call",
+            params={"name": tool, "arguments": arguments},
+            device_id=device_id,
+        )
+        return {"ok": "error" not in resp, "response": resp}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @app.get("/api/config", dependencies=[Depends(require_admin_or_bearer)])

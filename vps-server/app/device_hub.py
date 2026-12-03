@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import WebSocket
 
 from .config import ConfigStore, ServerSettings
+from .db import Database
 from .voice import synthesize_speech, transcribe_audio
 
 logger = logging.getLogger("mosaico.hub")
@@ -36,9 +37,10 @@ class ConnectedDevice:
 class DeviceHub:
     """Hub central de dispositivos ESP-Mosaico conectados à VPS."""
 
-    def __init__(self, settings: ServerSettings, config_store: ConfigStore) -> None:
+    def __init__(self, settings: ServerSettings, config_store: ConfigStore, db: Database) -> None:
         self._settings = settings
         self._config_store = config_store
+        self._db = db
         self._devices: dict[str, ConnectedDevice] = {}
         self._pending_rpc: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
@@ -57,7 +59,7 @@ class DeviceHub:
         ]
 
     def get_default_device(self) -> ConnectedDevice | None:
-        """Retorna o primeiro dispositivo conectado (caso haja apenas um)."""
+        """Retorna o primeiro dispositivo conectado."""
         for dev in self._devices.values():
             return dev
         return None
@@ -87,13 +89,6 @@ class DeviceHub:
         if current is not None and current.websocket is websocket:
             self._devices.pop(device_id, None)
             logger.info("Dispositivo desconectado: %s", device_id)
-
-    async def send_json(self, device_id: str, payload: dict[str, Any]) -> None:
-        """Envia mensagem JSON para a placa."""
-        dev = self._devices.get(device_id)
-        if dev is None:
-            raise RuntimeError(f"Dispositivo '{device_id}' não está conectado")
-        await dev.websocket.send_text(json.dumps(payload, ensure_ascii=False))
 
     async def broadcast_config(self) -> int:
         """Envia a configuração atual da VPS para todos os dispositivos conectados."""
@@ -126,6 +121,7 @@ class DeviceHub:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending_rpc[req_id] = fut
 
+        tool_name = str((params or {}).get("name", ""))
         envelope = {
             "type": "mcp_request",
             "payload": {
@@ -137,7 +133,12 @@ class DeviceHub:
         }
         try:
             await dev.websocket.send_text(json.dumps(envelope, ensure_ascii=False))
-            return await asyncio.wait_for(fut, timeout=timeout)
+            resp = await asyncio.wait_for(fut, timeout=timeout)
+            self._db.log_mcp(dev.device_id, "vps_to_esp", method, tool_name, "error" if "error" in resp else "ok")
+            return resp
+        except Exception:
+            self._db.log_mcp(dev.device_id, "vps_to_esp", method, tool_name, "failed")
+            raise
         finally:
             self._pending_rpc.pop(req_id, None)
 
@@ -155,6 +156,7 @@ class DeviceHub:
         if msg_type == "hello":
             dev.firmware_version = str(msg.get("firmware_version", ""))
             dev.tools = list(msg.get("tools", []))
+            self._db.upsert_device(dev.device_id, dev.firmware_version, dev.tools)
             if "config" in msg and isinstance(msg["config"], dict):
                 action, merged = self._config_store.merge_from_device(msg["config"])
                 await dev.websocket.send_text(
@@ -204,7 +206,10 @@ class DeviceHub:
 
         if msg_type == "mcp_request":
             payload = msg.get("payload", {})
-            response = await mcp_router.handle_vps_mcp(payload)
+            method = str(payload.get("method", ""))
+            tool_name = str((payload.get("params") or {}).get("name", ""))
+            response = await mcp_router.handle_vps_mcp(payload, device_id=dev.device_id)
+            self._db.log_mcp(dev.device_id, "esp_to_vps", method, tool_name, "error" if "error" in response else "ok")
             await dev.websocket.send_text(
                 json.dumps({"type": "mcp_response", "payload": response}, ensure_ascii=False)
             )
@@ -230,6 +235,8 @@ class DeviceHub:
                 transcript = await transcribe_audio(
                     self._settings, pcm_bytes, sample_rate=dev.audio_sample_rate
                 )
+                if transcript:
+                    self._db.add_message(dev.device_id, "user", transcript, source="voice")
                 await dev.websocket.send_text(
                     json.dumps({"type": "stt_result", "text": transcript}, ensure_ascii=False)
                 )
@@ -244,6 +251,7 @@ class DeviceHub:
             text = str(msg.get("text", "")).strip()
             if not text:
                 return
+            self._db.add_message(dev.device_id, "assistant", text, source="voice")
             voice = msg.get("voice") or self._config_store.get().tts_voice
             try:
                 audio_bytes = await synthesize_speech(self._settings, text=text, voice=voice)

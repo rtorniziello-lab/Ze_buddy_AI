@@ -1,0 +1,171 @@
+"""Persistência SQLite (WAL) para dispositivos, configs, histórico, memórias e logs MCP."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+
+class Database:
+    """Camada de persistência thread-safe em SQLite."""
+
+    def __init__(self, data_dir: str) -> None:
+        self._dir = Path(data_dir)
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._db_path = self._dir / "ze_buddy.db"
+        self._lock = threading.Lock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS devices (
+                    device_id TEXT PRIMARY KEY,
+                    firmware_version TEXT NOT NULL DEFAULT '',
+                    tools_json TEXT NOT NULL DEFAULT '[]',
+                    last_seen INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS device_configs (
+                    device_id TEXT PRIMARY KEY,
+                    version INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    config_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'voice',
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS memories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(device_id, key)
+                );
+
+                CREATE TABLE IF NOT EXISTS mcp_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    tool_name TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                """
+            )
+
+    def upsert_device(self, device_id: str, firmware_version: str, tools: list[dict[str, Any]]) -> None:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO devices (device_id, firmware_version, tools_json, last_seen, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    firmware_version = excluded.firmware_version,
+                    tools_json = excluded.tools_json,
+                    last_seen = excluded.last_seen
+                """,
+                (device_id, firmware_version, json.dumps(tools, ensure_ascii=False), now, now),
+            )
+
+    def get_config(self, device_id: str = "default") -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT config_json FROM device_configs WHERE device_id = ?",
+                (device_id,),
+            ).fetchone()
+            return json.loads(row["config_json"]) if row else None
+
+    def save_config(self, config: dict[str, Any], device_id: str = "default") -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO device_configs (device_id, version, updated_at, config_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    version = excluded.version,
+                    updated_at = excluded.updated_at,
+                    config_json = excluded.config_json
+                """,
+                (
+                    device_id,
+                    int(config.get("version", 1)),
+                    int(config.get("updated_at", int(time.time()))),
+                    json.dumps(config, ensure_ascii=False),
+                ),
+            )
+
+    def add_message(self, device_id: str, role: str, content: str, source: str = "voice") -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO messages (device_id, role, content, source, created_at) VALUES (?, ?, ?, ?, ?)",
+                (device_id, role, content, source, int(time.time())),
+            )
+
+    def list_messages(self, device_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT role, content, source, created_at FROM messages WHERE device_id = ? ORDER BY id DESC LIMIT ?",
+                (device_id, limit),
+            ).fetchall()
+            return [dict(r) for r in reversed(rows)]
+
+    def upsert_memory(self, device_id: str, key: str, value: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO memories (device_id, key, value, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(device_id, key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                (device_id, key, value, int(time.time())),
+            )
+
+    def list_memories(self, device_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value, updated_at FROM memories WHERE device_id = ? ORDER BY updated_at DESC",
+                (device_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def log_mcp(self, device_id: str, direction: str, method: str, tool_name: str, status: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO mcp_logs (device_id, direction, method, tool_name, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (device_id, direction, method, tool_name, status, int(time.time())),
+            )
+
+    def list_mcp_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT device_id, direction, method, tool_name, status, created_at FROM mcp_logs ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]

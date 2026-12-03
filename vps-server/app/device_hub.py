@@ -231,15 +231,31 @@ class DeviceHub:
             pcm_bytes = bytes(dev.audio_buffer)
             dev.audio_buffer.clear()
             if not pcm_bytes:
+                if msg.get("wake_check"):
+                    await dev.websocket.send_text(json.dumps({"type": "wake_ignored"}))
                 return
+            wake_check = bool(msg.get("wake_check"))
             try:
                 transcript = await transcribe_audio(
                     self._settings, pcm_bytes, sample_rate=dev.audio_sample_rate
                 )
+                if wake_check:
+                    import unicodedata
+                    norm = "".join(
+                        c for c in unicodedata.normalize("NFKD", (transcript or "").lower())
+                        if not unicodedata.combining(c)
+                    )
+                    wake_hit = any(w in norm for w in ("ze", "jarvis", "ei ", "oi "))
+                    if not wake_hit:
+                        await dev.websocket.send_text(json.dumps({"type": "wake_ignored"}))
+                        return
+
                 await dev.websocket.send_text(
                     json.dumps({"type": "stt_result", "text": transcript}, ensure_ascii=False)
                 )
                 if not transcript:
+                    if wake_check:
+                        await dev.websocket.send_text(json.dumps({"type": "wake_ignored"}))
                     return
                 self._db.add_message(dev.device_id, "user", transcript, source="voice")
 
@@ -247,33 +263,78 @@ class DeviceHub:
                 llm_url = (cfg.llm_base_url or self._settings.llm_base_url).rstrip("/")
                 llm_key = cfg.llm_api_key or self._settings.llm_api_key or "ollama"
                 llm_model = cfg.llm_model or self._settings.llm_model
-                reply_text = ""
+
+                recent = self._db.list_messages(dev.device_id, limit=8)
+                messages = [{"role": "system", "content": cfg.system_prompt}]
+                for m in recent:
+                    messages.append({"role": m["role"], "content": m["content"]})
+
+                tts_started = False
+                full_reply = ""
+                sentence_buf = ""
+                chunk_size = 4096
+
+                async def flush_tts(phrase: str) -> None:
+                    nonlocal tts_started
+                    phrase = phrase.strip()
+                    if not phrase:
+                        return
+                    audio_bytes = await synthesize_speech(
+                        self._settings, text=phrase, voice=cfg.tts_voice, response_format="pcm"
+                    )
+                    if not tts_started:
+                        await dev.websocket.send_text(json.dumps({"type": "tts_start", "sample_rate": 16000}))
+                        tts_started = True
+                    await dev.websocket.send_text(
+                        json.dumps({"type": "tts_text", "text": full_reply.strip()}, ensure_ascii=False)
+                    )
+                    for i in range(0, len(audio_bytes), chunk_size):
+                        await dev.websocket.send_bytes(audio_bytes[i : i + chunk_size])
+
                 async with httpx.AsyncClient(timeout=45.0) as client:
-                    llm_resp = await client.post(
+                    async with client.stream(
+                        "POST",
                         f"{llm_url}/chat/completions",
                         headers={"Authorization": f"Bearer {llm_key}", "Content-Type": "application/json"},
                         json={
                             "model": llm_model,
-                            "messages": [
-                                {"role": "system", "content": cfg.system_prompt},
-                                {"role": "user", "content": transcript},
-                            ],
+                            "stream": True,
+                            "max_tokens": 220,
+                            "messages": messages,
                         },
-                    )
-                    llm_resp.raise_for_status()
-                    choices = llm_resp.json().get("choices", [])
-                    if choices:
-                        reply_text = str(choices[0].get("message", {}).get("content", "")).strip()
+                    ) as llm_resp:
+                        llm_resp.raise_for_status()
+                        async for line in llm_resp.aiter_lines():
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk_obj = json.loads(data_str)
+                            except Exception:
+                                continue
+                            delta = ""
+                            choices = chunk_obj.get("choices") or []
+                            if choices:
+                                delta = str((choices[0].get("delta") or {}).get("content") or "")
+                            if not delta:
+                                continue
+                            full_reply += delta
+                            sentence_buf += delta
+                            has_end = any(p in sentence_buf for p in (".", "!", "?", "\n"))
+                            long_pause = (not tts_started) and len(sentence_buf) >= 55 and ("," in sentence_buf or ";" in sentence_buf)
+                            if (has_end and len(sentence_buf.strip()) >= 10) or long_pause:
+                                to_speak = sentence_buf
+                                sentence_buf = ""
+                                await flush_tts(to_speak)
 
-                if reply_text:
-                    self._db.add_message(dev.device_id, "assistant", reply_text, source="voice")
-                    audio_bytes = await synthesize_speech(
-                        self._settings, text=reply_text, voice=cfg.tts_voice, response_format="pcm"
-                    )
-                    chunk_size = 4096
-                    await dev.websocket.send_text(json.dumps({"type": "tts_start", "sample_rate": 16000}))
-                    for i in range(0, len(audio_bytes), chunk_size):
-                        await dev.websocket.send_bytes(audio_bytes[i : i + chunk_size])
+                if sentence_buf.strip():
+                    await flush_tts(sentence_buf)
+
+                if full_reply.strip():
+                    self._db.add_message(dev.device_id, "assistant", full_reply.strip(), source="voice")
+                if tts_started:
                     await dev.websocket.send_text(json.dumps({"type": "tts_end"}))
             except Exception as exc:
                 logger.exception("Erro no pipeline voz/LLM para %s", dev.device_id)

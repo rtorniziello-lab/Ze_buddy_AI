@@ -114,11 +114,41 @@ _Static_assert((int)REGION_SERVICE_AREA_UNKNOWN == (int)MOSAIC_SETUP_REGION_UNKN
                "Setup Center region mismatch");
 
 static volatile bool s_voice_capturing;
+static volatile bool s_tts_playing;
+static volatile bool s_waiting_reply;
+static volatile bool s_wake_task_running;
 static audio_mixer_track_handle_t s_tts_track;
+
+static uint32_t calc_pcm_rms(const int16_t *samples, size_t count)
+{
+    if (!samples || count == 0) {
+        return 0;
+    }
+    uint64_t sum = 0;
+    for (size_t i = 0; i < count; i++) {
+        int32_t s = samples[i];
+        sum += (uint64_t)(s * s);
+    }
+    uint32_t mean = (uint32_t)(sum / count);
+    uint32_t x = mean;
+    uint32_t y = (x + 1) / 2;
+    while (y < x) {
+        x = y;
+        y = (x + mean / x) / 2;
+    }
+    return x;
+}
+
+typedef struct {
+    bool continuous_wait;
+    bool wake_check;
+} voice_cap_opts_t;
 
 static void voice_capture_task(void *arg)
 {
-    (void)arg;
+    voice_cap_opts_t opts = arg ? *(voice_cap_opts_t *)arg : (voice_cap_opts_t){0};
+    free(arg);
+
     audio_capture_handle_t cap = NULL;
     if (audio_hub_get_capture(&cap) != ESP_OK || cap == NULL) {
         s_voice_capturing = false;
@@ -136,27 +166,212 @@ static void voice_capture_task(void *arg)
     }
 
     audio_capture_sub_flush(sub);
-    vps_bridge_send_audio_start(16000);
+
+    /* Pre-buffer circular de ~320 ms (10 x 1024 bytes) para nao cortar inicio da fala */
+    enum { PREBUF_SLOTS = 10 };
+    uint8_t *prebuf = calloc(PREBUF_SLOTS, 1024);
+    size_t prebuf_lens[PREBUF_SLOTS] = {0};
+    size_t prebuf_idx = 0;
+    size_t prebuf_filled = 0;
+
     uint8_t buf[1024];
     int64_t start_us = esp_timer_get_time();
-    while (s_voice_capturing && (esp_timer_get_time() - start_us) < 6000000LL) {
-        size_t n = audio_capture_sub_read(sub, buf, sizeof(buf), 100);
-        if (n > 0) {
+    int64_t speech_start_us = 0;
+    int64_t last_voice_us = start_us;
+    bool speech_started = !opts.continuous_wait && !opts.wake_check;
+    bool audio_started = false;
+    uint32_t noise_floor = 180;
+
+    if (speech_started) {
+        audio_started = true;
+        vps_bridge_send_audio_start(16000);
+    }
+
+    while (s_voice_capturing) {
+        int64_t now_us = esp_timer_get_time();
+        if (!speech_started && (now_us - start_us) > 4500000LL) {
+            /* Timeout aguardando usuario continuar conversa */
+            break;
+        }
+        if (speech_started && (now_us - speech_start_us) > 8000000LL) {
+            break;
+        }
+
+        size_t n = audio_capture_sub_read(sub, buf, sizeof(buf), 60);
+        if (n == 0) {
+            continue;
+        }
+        uint32_t rms = calc_pcm_rms((const int16_t *)buf, n / 2);
+        uint32_t thresh = (noise_floor * 5U) / 2U;
+        if (thresh < 450U) thresh = 450U;
+
+        if (!speech_started) {
+            noise_floor = (noise_floor * 7U + rms) / 8U;
+            if (prebuf) {
+                memcpy(prebuf + prebuf_idx * 1024, buf, n);
+                prebuf_lens[prebuf_idx] = n;
+                prebuf_idx = (prebuf_idx + 1) % PREBUF_SLOTS;
+                if (prebuf_filled < PREBUF_SLOTS) prebuf_filled++;
+            }
+            if (rms > thresh) {
+                speech_started = true;
+                speech_start_us = now_us;
+                last_voice_us = now_us;
+                if (!opts.wake_check) {
+                    ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, "Ouvindo...");
+                }
+                audio_started = true;
+                vps_bridge_send_audio_start(16000);
+                if (prebuf) {
+                    size_t start_slot = (prebuf_filled == PREBUF_SLOTS) ? prebuf_idx : 0;
+                    for (size_t i = 0; i < prebuf_filled; i++) {
+                        size_t slot = (start_slot + i) % PREBUF_SLOTS;
+                        if (prebuf_lens[slot] > 0) {
+                            vps_bridge_send_audio_chunk(prebuf + slot * 1024, prebuf_lens[slot]);
+                        }
+                    }
+                }
+            }
+        } else {
+            if (speech_start_us == 0) {
+                speech_start_us = now_us;
+                last_voice_us = now_us;
+            }
             vps_bridge_send_audio_chunk(buf, n);
+            if (rms > thresh) {
+                last_voice_us = now_us;
+            } else if ((now_us - last_voice_us) > 650000LL && (now_us - speech_start_us) > 500000LL) {
+                /* 650 ms de silencio apos falar -> envia imediatamente */
+                break;
+            }
         }
     }
+
+    free(prebuf);
     s_voice_capturing = false;
     audio_capture_close_subscriber(sub);
-    ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Pensando...");
-    vps_bridge_send_audio_end();
+
+    if (audio_started) {
+        s_waiting_reply = true;
+        if (!opts.wake_check) {
+            ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Pensando...");
+        }
+        vps_bridge_send_audio_end_ex(opts.wake_check);
+    } else {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Diga 'Ei Zé' ou toque");
+    }
     vTaskDelete(NULL);
+}
+
+static void start_voice_capture(bool continuous_wait, bool wake_check)
+{
+    if (s_voice_capturing || s_tts_playing || !vps_bridge_is_connected()) {
+        return;
+    }
+    voice_cap_opts_t *opts = calloc(1, sizeof(voice_cap_opts_t));
+    if (!opts) {
+        return;
+    }
+    opts->continuous_wait = continuous_wait;
+    opts->wake_check = wake_check;
+    s_voice_capturing = true;
+    if (!wake_check) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, continuous_wait ? "Pode falar..." : "Ouvindo...");
+    }
+    if (xTaskCreate(voice_capture_task, "ze_voice_cap", 6144, opts, 5, NULL) != pdPASS) {
+        s_voice_capturing = false;
+        free(opts);
+    }
+}
+
+static void wake_monitor_task(void *arg)
+{
+    (void)arg;
+    audio_capture_handle_t cap = NULL;
+    audio_capture_sub_handle_t sub = NULL;
+    uint8_t buf[1024];
+    uint32_t noise_floor = 180;
+    int consecutive_hits = 0;
+
+    while (s_wake_task_running) {
+        if (!vps_bridge_is_connected() || s_voice_capturing || s_tts_playing || s_waiting_reply) {
+            if (sub) {
+                audio_capture_close_subscriber(sub);
+                sub = NULL;
+            }
+            consecutive_hits = 0;
+            vTaskDelay(pdMS_TO_TICKS(150));
+            continue;
+        }
+        if (!sub) {
+            if (audio_hub_get_capture(&cap) == ESP_OK && cap) {
+                audio_capture_sub_format_t fmt = { .sample_rate = 16000, .channels = 1, .bits = 16 };
+                (void)audio_capture_open_subscriber(cap, AUDIO_CAPTURE_SUB_APP, &fmt, "ze_wake", &sub);
+            }
+            if (!sub) {
+                vTaskDelay(pdMS_TO_TICKS(300));
+                continue;
+            }
+        }
+        size_t n = audio_capture_sub_read(sub, buf, sizeof(buf), 80);
+        if (n == 0) {
+            continue;
+        }
+        uint32_t rms = calc_pcm_rms((const int16_t *)buf, n / 2);
+        uint32_t thresh = (noise_floor * 5U) / 2U;
+        if (thresh < 500U) thresh = 500U;
+
+        if (rms > thresh) {
+            consecutive_hits++;
+            if (consecutive_hits >= 3) {
+                audio_capture_close_subscriber(sub);
+                sub = NULL;
+                consecutive_hits = 0;
+                start_voice_capture(false, true);
+            }
+        } else {
+            consecutive_hits = 0;
+            noise_floor = (noise_floor * 15U + rms) / 16U;
+        }
+    }
+    if (sub) {
+        audio_capture_close_subscriber(sub);
+    }
+    vTaskDelete(NULL);
+}
+
+static void main_on_vps_stt(const char *text, void *user_ctx)
+{
+    (void)user_ctx;
+    if (text && text[0]) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, text);
+    }
+}
+
+static void main_on_vps_tts_text(const char *text, void *user_ctx)
+{
+    (void)user_ctx;
+    if (text && text[0]) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_SPEAKING, text);
+    }
+}
+
+static void main_on_vps_wake_ignored(void *user_ctx)
+{
+    (void)user_ctx;
+    s_waiting_reply = false;
+    if (!s_tts_playing && !s_voice_capturing) {
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Diga 'Ei Zé' ou toque");
+    }
 }
 
 static void main_on_tts_pcm(const uint8_t *pcm, size_t len, bool is_start, bool is_end, void *user_ctx)
 {
     (void)user_ctx;
     if (is_start) {
-        ze_buddy_ui_set_state(ZE_BUDDY_UI_SPEAKING, "Falando...");
+        s_waiting_reply = false;
+        s_tts_playing = true;
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_SPEAKING, NULL);
         audio_mixer_handle_t mixer = NULL;
         if (audio_hub_get_mixer(&mixer) == ESP_OK && mixer && !s_tts_track) {
             (void)audio_mixer_open_track(mixer, AUDIO_MIXER_TRACK_APP, "ze_tts", &s_tts_track);
@@ -166,7 +381,14 @@ static void main_on_tts_pcm(const uint8_t *pcm, size_t len, bool is_start, bool 
             audio_mixer_close_track(s_tts_track);
             s_tts_track = NULL;
         }
-        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Online · Toque para falar");
+        s_tts_playing = false;
+        s_waiting_reply = false;
+        if (vps_bridge_is_connected()) {
+            /* Conversa fluida: volta a ouvir automaticamente apos a resposta */
+            start_voice_capture(true, false);
+        } else {
+            ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Diga 'Ei Zé' ou toque");
+        }
     } else if (s_tts_track && pcm && len > 0) {
         audio_mixer_track_write(s_tts_track, pcm, len);
     }
@@ -280,8 +502,13 @@ static void main_on_vps_conn_changed(bool connected, void *user_ctx)
 {
     (void)user_ctx;
     if (connected) {
-        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Online · Toque para falar");
+        ze_buddy_ui_set_state(ZE_BUDDY_UI_IDLE, "Diga 'Ei Zé' ou toque");
+        if (!s_wake_task_running) {
+            s_wake_task_running = true;
+            xTaskCreate(wake_monitor_task, "ze_wake_mon", 4096, NULL, 3, NULL);
+        }
     } else {
+        s_waiting_reply = false;
         ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Reconectando à VPS...");
     }
 }
@@ -296,9 +523,7 @@ static void main_on_eyes_tap(void *user_ctx)
     if (s_voice_capturing) {
         s_voice_capturing = false;
     } else {
-        s_voice_capturing = true;
-        ze_buddy_ui_set_state(ZE_BUDDY_UI_LISTENING, "Ouvindo... (toque p/ enviar)");
-        xTaskCreate(voice_capture_task, "ze_voice_cap", 4096, NULL, 5, NULL);
+        start_voice_capture(false, false);
     }
 }
 
@@ -1505,6 +1730,9 @@ void app_main(void)
     register_wifi_command();
 
     const vps_bridge_callbacks_t vps_cbs = {
+        .on_stt = main_on_vps_stt,
+        .on_tts_text = main_on_vps_tts_text,
+        .on_wake_ignored = main_on_vps_wake_ignored,
         .on_tool_call = main_on_vps_tool_call,
         .on_connection_changed = main_on_vps_conn_changed,
         .on_tts_pcm = main_on_tts_pcm,

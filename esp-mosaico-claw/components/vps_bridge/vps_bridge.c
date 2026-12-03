@@ -265,6 +265,15 @@ static void handle_text_message(const char *data, size_t len)
         if (cJSON_IsString(text_item) && s_ctx.callbacks.on_stt) {
             s_ctx.callbacks.on_stt(text_item->valuestring, s_ctx.callbacks.user_ctx);
         }
+    } else if (strcmp(type, "tts_text") == 0) {
+        const cJSON *text_item = cJSON_GetObjectItem(root, "text");
+        if (cJSON_IsString(text_item) && s_ctx.callbacks.on_tts_text) {
+            s_ctx.callbacks.on_tts_text(text_item->valuestring, s_ctx.callbacks.user_ctx);
+        }
+    } else if (strcmp(type, "wake_ignored") == 0) {
+        if (s_ctx.callbacks.on_wake_ignored) {
+            s_ctx.callbacks.on_wake_ignored(s_ctx.callbacks.user_ctx);
+        }
     } else if (strcmp(type, "tts_start") == 0) {
         s_ctx.tts_streaming = true;
         if (s_ctx.callbacks.on_tts_pcm) {
@@ -439,13 +448,21 @@ esp_err_t vps_bridge_send_audio_chunk(const uint8_t *pcm, size_t len)
     return sent >= 0 ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t vps_bridge_send_audio_end(void)
+esp_err_t vps_bridge_send_audio_end_ex(bool wake_check)
 {
     cJSON *msg = cJSON_CreateObject();
     cJSON_AddStringToObject(msg, "type", "audio_end");
+    if (wake_check) {
+        cJSON_AddBoolToObject(msg, "wake_check", true);
+    }
     esp_err_t err = send_json_obj(msg);
     cJSON_Delete(msg);
     return err;
+}
+
+esp_err_t vps_bridge_send_audio_end(void)
+{
+    return vps_bridge_send_audio_end_ex(false);
 }
 
 esp_err_t vps_bridge_request_tts(const char *text, const char *voice)

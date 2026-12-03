@@ -421,11 +421,11 @@ esp_err_t ze_buddy_ui_start(const ze_buddy_ui_callbacks_t *callbacks)
 
     s_ui.sub_label = lv_label_create(s_ui.screen);
     lv_label_set_long_mode(s_ui.sub_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(s_ui.sub_label, 420);
+    lv_obj_set_width(s_ui.sub_label, 436);
     lv_obj_set_style_text_align(s_ui.sub_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(s_ui.sub_label, s_ui.subtitle[0] ? s_ui.subtitle : "Conectando à VPS...");
-    lv_obj_set_style_text_color(s_ui.sub_label, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(s_ui.sub_label, LV_ALIGN_BOTTOM_MID, 0, -76);
+    lv_obj_set_style_text_color(s_ui.sub_label, lv_color_hex(0xE2E8F0), 0);
+    lv_obj_align(s_ui.sub_label, LV_ALIGN_BOTTOM_MID, 0, -40);
 
     s_ui.setup_btn = lv_button_create(s_ui.screen);
     lv_obj_set_size(s_ui.setup_btn, 220, 44);
@@ -491,7 +491,10 @@ void ze_buddy_ui_set_state(ze_buddy_ui_state_t state, const char *subtitle)
             lv_label_set_text(s_ui.sub_label, s_ui.subtitle);
         }
         if (s_ui.setup_btn) {
-            if (state == ZE_BUDDY_UI_CONNECTING) {
+            bool show_wifi_btn = (state == ZE_BUDDY_UI_CONNECTING &&
+                                  s_ui.subtitle[0] &&
+                                  strstr(s_ui.subtitle, "Wi-Fi") != NULL);
+            if (show_wifi_btn) {
                 lv_obj_clear_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);
             } else {
                 lv_obj_add_flag(s_ui.setup_btn, LV_OBJ_FLAG_HIDDEN);

@@ -19,6 +19,12 @@ extern "C" {
 /** Callback executado quando a VPS retorna transcrição STT. */
 typedef void (*vps_bridge_stt_cb_t)(const char *text, void *user_ctx);
 
+/** Callback executado quando a VPS envia o texto da resposta TTS. */
+typedef void (*vps_bridge_tts_text_cb_t)(const char *text, void *user_ctx);
+
+/** Callback executado quando a checagem de wake-word foi ignorada. */
+typedef void (*vps_bridge_wake_ignored_cb_t)(void *user_ctx);
+
 /** Callback executado ao receber chunks de áudio PCM (TTS) da VPS. */
 typedef void (*vps_bridge_tts_pcm_cb_t)(const uint8_t *pcm, size_t len, bool is_start, bool is_end, void *user_ctx);
 
@@ -41,6 +47,8 @@ typedef void (*vps_bridge_pair_cb_t)(const char *code, bool paired, void *user_c
 
 typedef struct {
     vps_bridge_stt_cb_t on_stt;
+    vps_bridge_tts_text_cb_t on_tts_text;
+    vps_bridge_wake_ignored_cb_t on_wake_ignored;
     vps_bridge_tts_pcm_cb_t on_tts_pcm;
     vps_bridge_tool_cb_t on_tool_call;
     vps_bridge_config_cb_t on_config_updated;
@@ -58,6 +66,7 @@ esp_err_t vps_bridge_sync_config(const app_config_t *cfg);
 esp_err_t vps_bridge_send_audio_start(uint32_t sample_rate);
 esp_err_t vps_bridge_send_audio_chunk(const uint8_t *pcm, size_t len);
 esp_err_t vps_bridge_send_audio_end(void);
+esp_err_t vps_bridge_send_audio_end_ex(bool wake_check);
 esp_err_t vps_bridge_request_tts(const char *text, const char *voice);
 
 /** Chama uma tool MCP hospedada na VPS (ESP -> VPS). */

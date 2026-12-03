@@ -126,6 +126,10 @@ static void wifi_back_cb(lv_event_t *e)
 static void wifi_rescan_cb(lv_event_t *e)
 {
     (void)e;
+    if (s_ui.wifi_list) {
+        lv_obj_clean(s_ui.wifi_list);
+        lv_list_add_text(s_ui.wifi_list, "Buscando redes Wi-Fi...");
+    }
     if (s_ui.callbacks.on_wifi_scan_req) {
         s_ui.callbacks.on_wifi_scan_req(s_ui.callbacks.user_ctx);
     }

@@ -208,6 +208,11 @@ static void main_on_wifi_scan_req(void *user_ctx)
 
 static void main_on_vps_pair_event(const char *code, bool paired, void *user_ctx);
 
+typedef struct {
+    char ssid[33];
+    char password[65];
+} wifi_connect_args_t;
+
 static void main_on_wifi_event(const wifi_manager_event_t *event, void *user_ctx)
 {
     (void)user_ctx;
@@ -219,34 +224,56 @@ static void main_on_wifi_event(const wifi_manager_event_t *event, void *user_ctx
         return;
     }
     s_started_after_wifi = true;
-    app_config_t cfg;
-    if (app_config_load(&cfg) == ESP_OK && cfg.vps_ws_url[0]) {
-        if (cfg.vps_auth_token[0]) {
+    app_config_t *cfg = calloc(1, sizeof(app_config_t));
+    if (cfg && app_config_load(cfg) == ESP_OK && cfg->vps_ws_url[0]) {
+        if (cfg->vps_auth_token[0]) {
             ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Conectando à VPS...");
-            vps_bridge_start(&cfg);
+            vps_bridge_start(cfg);
         } else {
             ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Gerando codigo de pareamento...");
-            vps_bridge_start_pairing(&cfg, main_on_vps_pair_event, NULL);
+            vps_bridge_start_pairing(cfg, main_on_vps_pair_event, NULL);
         }
     }
+    free(cfg);
+}
+
+static void wifi_connect_async_task(void *arg)
+{
+    wifi_connect_args_t *wargs = (wifi_connect_args_t *)arg;
+    if (wargs) {
+        app_config_t *cfg = calloc(1, sizeof(app_config_t));
+        if (cfg) {
+            if (app_config_load(cfg) == ESP_OK) {
+                snprintf(cfg->wifi_ssid, sizeof(cfg->wifi_ssid), "%s", wargs->ssid);
+                snprintf(cfg->wifi_password, sizeof(cfg->wifi_password), "%s", wargs->password);
+                app_config_save(cfg);
+            }
+            free(cfg);
+        }
+        wifi_manager_register_event_callback(main_on_wifi_event, NULL);
+        wifi_manager_config_t wcfg = {
+            .sta_ssid = wargs->ssid,
+            .sta_password = wargs->password,
+        };
+        wifi_manager_apply_sta_config(&wcfg);
+        free(wargs);
+    }
+    vTaskDelete(NULL);
 }
 
 static void main_on_wifi_connect(const char *ssid, const char *password, void *user_ctx)
 {
     (void)user_ctx;
-    app_config_t cfg;
-    if (app_config_load(&cfg) == ESP_OK) {
-        snprintf(cfg.wifi_ssid, sizeof(cfg.wifi_ssid), "%s", ssid ? ssid : "");
-        snprintf(cfg.wifi_password, sizeof(cfg.wifi_password), "%s", password ? password : "");
-        app_config_save(&cfg);
+    wifi_connect_args_t *wargs = calloc(1, sizeof(wifi_connect_args_t));
+    if (!wargs) {
+        return;
     }
+    snprintf(wargs->ssid, sizeof(wargs->ssid), "%s", ssid ? ssid : "");
+    snprintf(wargs->password, sizeof(wargs->password), "%s", password ? password : "");
     ze_buddy_ui_set_state(ZE_BUDDY_UI_CONNECTING, "Conectando no Wi-Fi...");
-    wifi_manager_register_event_callback(main_on_wifi_event, NULL);
-    wifi_manager_config_t wcfg = {
-        .sta_ssid = ssid,
-        .sta_password = password,
-    };
-    wifi_manager_apply_sta_config(&wcfg);
+    if (xTaskCreate(wifi_connect_async_task, "ze_wifi_conn", 8192, wargs, 5, NULL) != pdPASS) {
+        free(wargs);
+    }
 }
 
 static void main_on_vps_conn_changed(bool connected, void *user_ctx)
